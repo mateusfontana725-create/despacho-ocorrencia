@@ -1,45 +1,213 @@
-// Central do COBOM: mapa, cadastro de ocorrência, fila, viaturas e despacho.
+// Central de Despacho do COBOM.
+// Fluxo principal: buscar o endereço → conferir o ponto no mapa → escolher a viatura → despachar.
+// O despacho vai para a VIATURA: todos os aparelhos da guarnição que entraram no turno dela recebem o chamado.
 /* global L */
 import {
   exigirLogin, rpc, sair, $, $$, esc, aviso, avisoErro, hora, dataHora, segundosDesde, dialogo, bipe, liberarSom,
 } from './supa.js';
 import {
-  PRIORIDADES, SITUACOES_OCORRENCIA, SITUACOES_VIATURA, DESFECHOS, TIPOS_EVENTO, MOTIVOS_RECUSA, MOTIVOS_INDISPONIVEL, MOTIVOS_CANCELAMENTO,
-  TIPOS_VIATURA, ordenarFila, sugerirViaturas, distanciaKm, formatarDuracao, formatarDistancia, proximaAcaoGuarnicao, emAndamento, novoClientId,
+  PRIORIDADES, SITUACOES_OCORRENCIA, SITUACOES_VIATURA, DESFECHOS, TIPOS_EVENTO, TIPOS_VIATURA, MOTIVOS_RECUSA,
+  MOTIVOS_INDISPONIVEL, MOTIVOS_CANCELAMENTO, ordenarFila, sugerirViaturas, distanciaKm, formatarDuracao, formatarDistancia,
+  proximaAcaoGuarnicao, emAndamento, novoClientId,
 } from './regras.js';
-import { criarMapa, iconeViatura, iconeOcorrencia, iconeLugar, iconeNovoPonto, buscarRota } from './mapa.js';
+import { criarMapa, iconeOcorrencia, iconeLugar, iconeNovoPonto, buscarRota } from './mapa.js';
 
 const { sb, perfil, config } = await exigirLogin(['atendente', 'despachante', 'gestor']);
 const LIMITE_ACEITE = config.alertaAceiteSeg || 120;
+const ehGestor = perfil.papel === 'gestor';
 
+// ===================================================================== estado
 const E = {
   naturezas: [], bases: [], hospitais: [], viaturas: [], turnos: [], ocorrencias: [], despachos: [], eventos: [],
-  aba: 'fila', selecionada: null, modo: null, novoPonto: null, atendimentoIniciadoEm: null, clientIdForm: null,
-  rotas: {}, alertados: {}, despachosAnteriores: null,
+  lista: 'ocorrencias', filtroVt: null, verEncerradas: false,
+  ctx: null,              // { tipo: 'novo' } | { tipo: 'oc', id } | { tipo: 'vt', id } | { tipo: 'cadastro' }
+  ponto: null,            // local do novo atendimento { lat, lng, endereco, precisao, perto, editado }
+  escolha: undefined,     // viatura escolhida: id | '' (sem viatura) | undefined (a mais rápida)
+  inicioAtendimento: null, clientIdForm: null,
+  etas: {}, rotas: {}, alertados: {}, anteriores: null, marcando: false, sessaoBusca: null,
 };
 
-// ------------------------------------------------------------------ topo
-$('#nome-usuario').textContent = `${perfil.nome || ''} · ${perfil.papel}`;
-if (perfil.papel === 'gestor') $('#link-gestao').classList.remove('oculto');
-$('#btn-sair').onclick = sair;
-document.addEventListener('click', liberarSom, { once: true });
+// ===================================================================== utilidades
+const porId = (lista) => Object.fromEntries(lista.map((x) => [x.id, x]));
+const despachoDe = (ocId) => E.despachos.find((d) => d.ocorrencia_id === ocId);
+const despachoDaViatura = (vtId) => E.despachos.find((d) => d.viatura_id === vtId);
+const turnoDe = (vtId) => E.turnos.find((t) => t.viatura_id === vtId);
+const corVt = (s) => SITUACOES_VIATURA[s]?.cor || '#6b7280';
+const ehCelular = () => window.matchMedia('(max-width: 760px)').matches;
+const EM_ATENDIMENTO = ['empenhada', 'no_local', 'transportando', 'no_hospital'];
+const ICONE_TIPO = { USA: '🚑', USB: '🚑', UR: '🚑', ABTR: '🚒', VTR: '🚓', OUTRO: '🚐' };
 
-// ------------------------------------------------------------------ mapa
+function tituloOc(o) {
+  if (o.naturezas?.nome) return o.naturezas.nome;
+  if (o.descricao) return o.descricao.length > 64 ? o.descricao.slice(0, 62) + '…' : o.descricao;
+  return 'Ocorrência';
+}
+const partesEndereco = (e) => {
+  const [p, ...resto] = String(e || '').split(' — ');
+  return { p, s: resto.join(' — ') };
+};
+const chip = (rotulo, cor) => `<span class="chip" style="--c:${cor}">${esc(rotulo)}</span>`;
+const chipSitOc = (s) => { const i = SITUACOES_OCORRENCIA[s] || { rotulo: s, cor: '#6b7280' }; return chip(i.rotulo, i.cor); };
+const chipSitVt = (s) => { const i = SITUACOES_VIATURA[s] || { rotulo: s, cor: '#6b7280' }; return chip(i.rotulo, i.cor); };
+
+function posicaoViatura(v) {
+  if (!v) return null;
+  if (v.ultima_lat != null) return { lat: v.ultima_lat, lng: v.ultima_lng, fonte: 'toque' };
+  const b = porId(E.bases)[v.base_id];
+  return b && b.lat != null ? { lat: b.lat, lng: b.lng, fonte: 'base' } : null;
+}
+
+// Guarnição vinculada à viatura: equipe do turno + quantos aparelhos estão no app
+function guarnicao(v) {
+  const t = turnoDe(v.id);
+  const equipe = t ? (t.equipe || []).filter((p) => p.nome) : [];
+  const aparelhos = t ? (t.usuarios || []).length : 0;
+  let resumo;
+  if (v.situacao === 'fora_de_servico') resumo = 'Fora de serviço';
+  else if (!aparelhos) resumo = '⚠ Guarnição fora do app — avise por rádio';
+  else resumo = `${equipe.length ? equipe.map((p) => p.nome).join(', ') : 'Guarnição no app'} · 📱 ${aparelhos}`;
+  return { t, equipe, aparelhos, resumo, semApp: v.situacao !== 'fora_de_servico' && !aparelhos };
+}
+
+// ===================================================================== barra superior
+$('#nome-usuario').textContent = `${perfil.nome || ''} · ${perfil.papel}`;
+if (ehGestor) $('#link-gestao').classList.remove('oculto');
+$('#btn-sair').onclick = sair;
+document.addEventListener('pointerdown', liberarSom, { once: true });
+$('#ind-abertas').onclick = () => mostrarLista('ocorrencias');
+$('#ind-andamento').onclick = () => mostrarLista('ocorrencias');
+$('#ind-livres').onclick = () => { E.filtroVt = 'disponivel'; mostrarLista('viaturas'); };
+
+// ===================================================================== mapa
 const mapa = criarMapa('mapa', config.mapaCentro, config.mapaZoom);
-const camadaLugares = L.layerGroup().addTo(mapa);
-const camadaViaturas = L.layerGroup().addTo(mapa);
-const camadaOcorrencias = L.layerGroup().addTo(mapa);
-const camadaLigacao = L.layerGroup().addTo(mapa);
+const camLugares = L.layerGroup().addTo(mapa);
+const camRota = L.layerGroup().addTo(mapa);
+const camViaturas = L.layerGroup().addTo(mapa);
+const camOcorrencias = L.layerGroup().addTo(mapa);
 let marcadorNovo = null;
 
-mapa.on('contextmenu', (ev) => definirNovoPonto(ev.latlng.lat, ev.latlng.lng, null));
+mapa.on('contextmenu', (ev) => marcarPonto(ev.latlng.lat, ev.latlng.lng));
+mapa.on('click', (ev) => { if (E.marcando) { pararMarcacao(); marcarPonto(ev.latlng.lat, ev.latlng.lng); } });
 
-// ------------------------------------------------------------------ dados
-const porId = (lista) => Object.fromEntries(lista.map((x) => [x.id, x]));
-const despachoAtivoDe = (ocId) => E.despachos.find((d) => d.ocorrencia_id === ocId);
-const turnoDe = (vtId) => E.turnos.find((t) => t.viatura_id === vtId);
-const nomeNatureza = (o) => o.naturezas?.nome || '—';
+function iconeVt(v, selecionada) {
+  return L.divIcon({
+    className: '',
+    html: `<div class="cd-mk-vt ${selecionada ? 'sel' : ''}" style="background:${corVt(v.situacao)}">${ICONE_TIPO[v.tipo] || '🚑'} ${esc(v.prefixo)}</div>`,
+    iconSize: null, iconAnchor: [34, 14],
+  });
+}
 
+// Área do mapa que os painéis não cobrem
+function areaVisivel() {
+  const tam = mapa.getSize();
+  let x0 = 0; let x1 = tam.x; let y1 = tam.y;
+  const lista = $('#painel-lista');
+  if (!ehCelular() && lista.offsetParent) x0 = lista.offsetLeft + lista.offsetWidth;
+  if (!painel.classList.contains('oculto')) {
+    if (ehCelular()) y1 = tam.y - painel.offsetHeight;
+    else if (painel.offsetLeft > x0) x1 = painel.offsetLeft;
+  }
+  return { x0, x1, y0: 0, y1, tam };
+}
+function centralizar(lat, lng, zoom) {
+  mapa.invalidateSize();
+  const z = zoom ?? mapa.getZoom();
+  const a = areaVisivel();
+  const off = L.point(a.tam.x / 2 - (a.x0 + a.x1) / 2, a.tam.y / 2 - (a.y0 + a.y1) / 2);
+  mapa.setView(mapa.unproject(mapa.project([lat, lng], z).add(off), z), z, { animate: true });
+}
+function enquadrar(pontos) {
+  if (!pontos.length) return;
+  mapa.invalidateSize();
+  const a = areaVisivel();
+  mapa.fitBounds(L.latLngBounds(pontos.map((p) => [p.lat, p.lng])), {
+    paddingTopLeft: [a.x0 + 50, 60], paddingBottomRight: [a.tam.x - a.x1 + 50, a.tam.y - a.y1 + 50], maxZoom: 16,
+  });
+}
+
+function desenharLugares() {
+  camLugares.clearLayers();
+  for (const h of E.hospitais) if (h.lat != null) L.marker([h.lat, h.lng], { icon: iconeLugar('H', 'hospital') }).bindTooltip(h.nome).addTo(camLugares);
+  for (const b of E.bases) if (b.lat != null) L.marker([b.lat, b.lng], { icon: iconeLugar('B', 'base') }).bindTooltip(b.nome).addTo(camLugares);
+}
+
+function renderMapa() {
+  camViaturas.clearLayers();
+  camOcorrencias.clearLayers();
+  const vtSel = viaturaEmFoco();
+  for (const v of E.viaturas) {
+    if (v.situacao === 'fora_de_servico' && vtSel !== v.id) continue;
+    const p = posicaoViatura(v);
+    if (!p) continue;
+    L.marker([p.lat, p.lng], { icon: iconeVt(v, vtSel === v.id), zIndexOffset: vtSel === v.id ? 1500 : 500 })
+      .bindTooltip(`${v.prefixo} · ${SITUACOES_VIATURA[v.situacao]?.rotulo}${p.fonte === 'base' ? ' (na base)' : ` (último toque ${hora(v.ultima_posicao_em).slice(0, 5)})`}`)
+      .on('click', () => abrirViatura(v.id))
+      .addTo(camViaturas);
+  }
+  const ocSel = E.ctx?.tipo === 'oc' ? E.ctx.id : null;
+  for (const o of E.ocorrencias) {
+    if (!emAndamento(o.situacao) && o.id !== ocSel) continue;
+    L.marker([o.lat, o.lng], { icon: iconeOcorrencia(o.prioridade, o.numero.slice(-3), o.id === ocSel), zIndexOffset: 1000 })
+      .bindTooltip(`${o.numero} · ${esc(tituloOc(o))}<br>${esc(partesEndereco(o.endereco).p)}`)
+      .on('click', () => abrirOcorrencia(o.id))
+      .addTo(camOcorrencias);
+  }
+  desenharRota();
+}
+
+function pontoDoContexto() {
+  if (E.ctx?.tipo === 'novo') return E.ponto;
+  if (E.ctx?.tipo === 'oc') { const o = porId(E.ocorrencias)[E.ctx.id]; return o ? { lat: o.lat, lng: o.lng } : null; }
+  return null;
+}
+// Viatura em destaque: a escolhida no formulário, a da ocorrência aberta ou a aberta no painel
+function viaturaEmFoco() {
+  if (!E.ctx) return null;
+  if (E.ctx.tipo === 'vt') return E.ctx.id;
+  if (E.ctx.tipo === 'oc') { const d = despachoDe(E.ctx.id); if (d) return d.viatura_id; }
+  if (E.ctx.tipo === 'oc' || E.ctx.tipo === 'novo') return escolhaAtual(pontoDoContexto())?.id || null;
+  return null;
+}
+
+// Rota no mapa: da viatura até o local (ou do local até o hospital, no transporte)
+let rotaDesenhada = '';
+async function desenharRota() {
+  let de = null; let para = null; let cor = '#1d4ed8';
+  if (E.ctx?.tipo === 'novo' && E.ponto) {
+    de = posicaoViatura(porId(E.viaturas)[viaturaEmFoco()]); para = E.ponto;
+  } else if (E.ctx?.tipo === 'oc') {
+    const o = porId(E.ocorrencias)[E.ctx.id];
+    if (o && emAndamento(o.situacao)) {
+      if (['transportando', 'no_hospital'].includes(o.situacao)) {
+        const h = porId(E.hospitais)[o.hospital_id];
+        if (h && h.lat != null) { de = o; para = h; cor = '#0e7490'; }
+      } else if (o.situacao !== 'no_local') {
+        de = posicaoViatura(porId(E.viaturas)[viaturaEmFoco()]); para = o;
+      }
+    }
+  }
+  const chave = de && para ? `${de.lat},${de.lng}|${para.lat},${para.lng}` : '';
+  if (chave === rotaDesenhada) return;
+  rotaDesenhada = chave;
+  camRota.clearLayers();
+  if (!chave) return;
+  L.polyline([[de.lat, de.lng], [para.lat, para.lng]], { color: cor, weight: 3, dashArray: '6 8', opacity: 0.6 }).addTo(camRota);
+  const r = E.rotas[chave] || await buscarRota(de, para);
+  if (r) E.rotas[chave] = r;
+  if (rotaDesenhada !== chave) return;
+  camRota.clearLayers();
+  if (r) {
+    L.polyline(r.coordenadas, { color: '#fff', weight: 9, opacity: 0.9 }).addTo(camRota);
+    L.polyline(r.coordenadas, { color: cor, weight: 5, opacity: 0.95 }).addTo(camRota);
+    const meio = r.coordenadas[Math.floor(r.coordenadas.length / 2)];
+    if (r.distancia_m > 40) L.tooltip({ permanent: true, direction: 'center', className: 'cd-rota-rotulo' })
+      .setLatLng(meio).setContent(`${formatarDuracao(r.duracao_s)} · ${formatarDistancia(r.distancia_m / 1000)}`).addTo(camRota);
+  } else {
+    L.polyline([[de.lat, de.lng], [para.lat, para.lng]], { color: cor, weight: 3, dashArray: '6 8' }).addTo(camRota);
+  }
+}
+
+// ===================================================================== dados
 async function carregarCadastros() {
   const [n, b, h] = await Promise.all([
     sb.from('naturezas').select('*').eq('ativa', true).order('nome'),
@@ -63,53 +231,47 @@ async function recarregar() {
   ]);
   for (const r of [o, d, v, t]) if (r.error) throw r.error;
   E.ocorrencias = o.data; E.despachos = d.data; E.viaturas = v.data; E.turnos = t.data;
-  detectarRecusas();
-  if (E.selecionada) await carregarEventos();
-  renderizar();
+  detectarMudancas();
+  if (E.ctx?.tipo === 'oc') await carregarEventos();
+  renderTudo();
 }
 
 async function carregarEventos() {
-  const r = await sb.from('eventos_ocorrencia').select('*').eq('ocorrencia_id', E.selecionada).order('em');
+  if (E.ctx?.tipo !== 'oc') return;
+  const r = await sb.from('eventos_ocorrencia').select('*').eq('ocorrencia_id', E.ctx.id).order('em');
   if (!r.error) E.eventos = r.data;
 }
 
-// Avisa quando um despacho some da lista ativa e a ocorrência voltou para "aberta" (recusa)
-function detectarRecusas() {
+// Recusa e aceite (QAP) avisados na hora
+function detectarMudancas() {
   const atuais = porId(E.despachos);
-  if (E.despachosAnteriores) {
+  if (E.anteriores) {
     const ocs = porId(E.ocorrencias);
     const vts = porId(E.viaturas);
-    for (const d of Object.values(E.despachosAnteriores)) {
+    for (const d of Object.values(E.anteriores)) {
       if (!atuais[d.id] && ocs[d.ocorrencia_id]?.situacao === 'aberta') {
-        aviso(`${vts[d.viatura_id]?.prefixo || 'Viatura'} RECUSOU a ocorrência ${ocs[d.ocorrencia_id].numero}. Despache outra.`, 'alerta', 10000);
+        aviso(`${vts[d.viatura_id]?.prefixo || 'Viatura'} RECUSOU ${ocs[d.ocorrencia_id].numero}. Escolha outra viatura.`, 'alerta', 10000);
         bipe({ vezes: 2, freq: 600 });
       }
     }
-    // Aceite: a guarnição tocou em "Aceitar (QAP)"; a posição do aparelho no aceite já está na viatura
     for (const d of E.despachos) {
-      const antes = E.despachosAnteriores[d.id];
+      const antes = E.anteriores[d.id];
       if (!antes || antes.aceito_em || !d.aceito_em) continue;
       const vt = vts[d.viatura_id];
       const oc = ocs[d.ocorrencia_id];
-      const comGps = vt && vt.ultima_lat != null && vt.ultima_posicao_em && Math.abs(new Date(vt.ultima_posicao_em) - new Date(d.aceito_em)) < 120000;
-      const dist = comGps && oc ? formatarDistancia(distanciaKm({ lat: vt.ultima_lat, lng: vt.ultima_lng }, oc)) : null;
-      aviso(`✅ ${vt?.prefixo || 'Viatura'} ACEITOU ${oc?.numero || ''} (QAP) às ${hora(d.aceito_em)}${dist ? ` — está a ${dist} do local` : ' — sem GPS no aceite'}.`, 'ok', 10000);
+      const gps = vt && vt.ultima_lat != null && vt.ultima_posicao_em && Math.abs(new Date(vt.ultima_posicao_em) - new Date(d.aceito_em)) < 120000;
+      const dist = gps && oc ? formatarDistancia(distanciaKm({ lat: vt.ultima_lat, lng: vt.ultima_lng }, oc)) : null;
+      aviso(`✅ ${vt?.prefixo || 'Viatura'} ACEITOU ${oc?.numero || ''} (QAP) às ${hora(d.aceito_em).slice(0, 5)}${dist ? ` — a ${dist} do local` : ' — sem GPS no aceite'}.`, 'ok', 10000);
       bipe({ vezes: 1, freq: 1100 });
-      if (comGps && oc && (E.selecionada === oc.id || !E.selecionada)) {
-        mapa.fitBounds([[vt.ultima_lat, vt.ultima_lng], [oc.lat, oc.lng]], { padding: [80, 80], maxZoom: 16 });
-      }
+      if (gps && oc && E.ctx?.tipo === 'oc' && E.ctx.id === oc.id) setTimeout(() => enquadrar([{ lat: vt.ultima_lat, lng: vt.ultima_lng }, oc]), 100);
     }
   }
-  E.despachosAnteriores = atuais;
+  E.anteriores = atuais;
 }
 
 let agendado = null;
-function agendarRecarga() {
-  clearTimeout(agendado);
-  agendado = setTimeout(() => recarregar().catch(avisoErro), 250);
-}
+function agendarRecarga() { clearTimeout(agendado); agendado = setTimeout(() => recarregar().catch(avisoErro), 250); }
 
-// ------------------------------------------------------------------ tempo real
 const estadoRede = $('#estado-rede');
 sb.channel('central')
   .on('postgres_changes', { event: '*', schema: 'public', table: 'ocorrencias' }, agendarRecarga)
@@ -119,384 +281,708 @@ sb.channel('central')
   .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'eventos_ocorrencia' }, agendarRecarga)
   .subscribe((status) => {
     const ok = status === 'SUBSCRIBED';
-    estadoRede.textContent = ok ? 'ao vivo' : 'reconectando…';
+    estadoRede.textContent = ok ? 'ao vivo' : 'reconectando';
     estadoRede.classList.toggle('off', !ok);
     if (ok) agendarRecarga();
   });
-setInterval(() => recarregar().catch(() => {}), 30000); // reserva, caso o tempo real caia
+setInterval(() => recarregar().catch(() => {}), 30000);
 
-// ------------------------------------------------------------------ lista lateral
-// Celular: mostra mapa OU lista (menu de baixo). No computador as duas aparecem juntas.
-const telaCentral = $('.central');
-const ehCelular = () => window.matchMedia('(max-width: 680px)').matches;
-function definirVista(v) {
-  if (v === 'mapa') {
-    telaCentral.dataset.vista = 'mapa';
-  } else {
-    telaCentral.dataset.vista = v;
-    E.aba = v;
-    $$('.abas button').forEach((x) => x.classList.toggle('ativa', x.dataset.aba === v));
-    renderLista();
-  }
-  $$('.nav-movel button').forEach((b) => b.classList.toggle('ativa', b.dataset.vista === v));
-  setTimeout(() => mapa.invalidateSize(), 60);
+function renderTudo() {
+  renderIndicadores();
+  renderLista();
+  renderMapa();
+  renderContexto(true);
 }
-$$('.nav-movel button').forEach((b) => { b.onclick = () => definirVista(b.dataset.vista); });
-$('#painel-expandir').onclick = () => {
-  document.body.classList.toggle('painel-expandido', $('#painel').classList.toggle('expandido'));
+
+function renderIndicadores() {
+  const ativas = E.ocorrencias.filter((o) => emAndamento(o.situacao));
+  const abertas = ativas.filter((o) => o.situacao === 'aberta').length;
+  const livres = E.viaturas.filter((v) => v.situacao === 'disponivel').length;
+  const semAceite = E.despachos.some((d) => !d.aceito_em && segundosDesde(d.enviado_em) > LIMITE_ACEITE);
+  $('#n-abertas').textContent = abertas;
+  $('#n-andamento').textContent = ativas.length - abertas;
+  $('#n-livres').textContent = livres;
+  $('#ind-abertas').classList.toggle('alerta', abertas > 0);
+  $('#ind-andamento').classList.toggle('alerta', semAceite);
+  for (const [id, n, alerta] of [['c-oc', ativas.length, abertas > 0 || semAceite], ['c-oc-m', ativas.length, abertas > 0 || semAceite], ['c-vt', livres, false], ['c-vt-m', livres, false]]) {
+    const el = $('#' + id); el.textContent = n; el.classList.toggle('alerta', alerta);
+  }
+  $('#legenda').innerHTML = Object.entries(SITUACOES_VIATURA).filter(([k]) => k !== 'fora_de_servico')
+    .map(([, s]) => `<span><i style="--c:${s.cor}"></i>${esc(s.rotulo)}</span>`).join('') + '<span><i style="--c:#2563eb"></i>Hospital</span>';
+}
+
+// ===================================================================== lista (esquerda)
+$$('.cd-segmento button').forEach((b) => { b.onclick = () => mostrarLista(b.dataset.lista, false); });
+$('#btn-recolher').onclick = () => { document.body.classList.add('lista-recolhida'); $('#btn-abrir-lista').classList.remove('oculto'); };
+$('#btn-abrir-lista').onclick = () => {
+  // tablet: com o painel aberto a lista fica escondida; o botão fecha o painel e mostra a lista
+  if (document.body.classList.contains('contexto-aberto') && window.matchMedia('(max-width: 1024px)').matches) fecharContexto();
+  document.body.classList.remove('lista-recolhida');
+  $('#btn-abrir-lista').classList.add('oculto');
 };
 
-$$('.abas button').forEach((b) => {
-  b.onclick = () => {
-    E.aba = b.dataset.aba;
-    $$('.abas button').forEach((x) => x.classList.toggle('ativa', x === b));
-    renderLista();
-  };
-});
-
-function etiquetaSituacao(s, mapaSit = SITUACOES_OCORRENCIA) {
-  const info = mapaSit[s] || { rotulo: s, cor: '#6b7280' };
-  return `<span class="chip" style="--c:${info.cor}">${esc(info.rotulo)}</span>`;
+function mostrarLista(qual, trocarNav = true) {
+  E.lista = qual;
+  document.body.classList.remove('lista-recolhida');
+  $('#btn-abrir-lista').classList.add('oculto');
+  $$('.cd-segmento button').forEach((b) => b.classList.toggle('ativo', b.dataset.lista === qual));
+  if (trocarNav && ehCelular()) definirNav(qual);
+  renderLista();
 }
 
-// Título da ocorrência: natureza; se a rápida veio sem natureza, o começo do relato
-function tituloOc(o) {
-  if (o.naturezas?.nome) return o.naturezas.nome;
-  if (o.descricao) return o.descricao.length > 60 ? o.descricao.slice(0, 58) + '…' : o.descricao;
-  return 'Ocorrência';
-}
-// Endereço curto (sem bairro/cidade/CEP) para caber na lista
-const enderecoCurto = (e) => String(e || '').split(' — ')[0];
-
-function itemOcorrencia(o) {
-  const d = despachoAtivoDe(o.id);
+function linhaOcorrencia(o) {
+  const d = despachoDe(o.id);
   const vt = d && porId(E.viaturas)[d.viatura_id];
   const pendente = d && !d.aceito_em;
-  const alerta = pendente && segundosDesde(d.enviado_em) > LIMITE_ACEITE;
+  const alerta = (pendente && segundosDesde(d.enviado_em) > LIMITE_ACEITE) || (o.situacao === 'aberta' && o.prioridade === 'vermelho');
   const desde = pendente ? d.enviado_em : o.criada_em;
-  const rotuloTempo = pendente ? 'sem aceite' : (o.situacao === 'aberta' ? 'esperando' : 'em andamento');
-  const encerrada = !emAndamento(o.situacao);
-  const prio = PRIORIDADES[o.prioridade];
-  return `<div class="item ${E.selecionada === o.id ? 'selecionado' : ''} ${alerta || (o.situacao === 'aberta' && o.prioridade === 'vermelho') ? 'alerta' : ''}" data-id="${o.id}">
-    <div class="barra" style="background:${prio?.cor}"></div>
-    <div style="min-width:0">
-      <div class="numero">${esc(o.numero)} · ${esc(prio?.rotulo || '')}</div>
-      <div class="titulo">${esc(tituloOc(o))}</div>
-      <div class="sub">${esc(enderecoCurto(o.endereco))}</div>
-      <div class="chips">${etiquetaSituacao(o.situacao)}${vt ? `<span class="chip chip-viatura">🚑 ${esc(vt.prefixo)}</span>` : ''}${o.desfecho && o.situacao !== 'cancelada' ? `<span class="chip" style="--c:#475569">${esc(DESFECHOS[o.desfecho]?.rotulo || '')}</span>` : ''}</div>
-      ${o.situacao === 'cancelada' && o.motivo_cancelamento ? `<div class="sub" style="margin-top:.25rem">Motivo: ${esc(o.motivo_cancelamento)}</div>` : ''}
-    </div>
-    <div class="direita">
-      ${encerrada ? `<span>${hora(o.encerrada_em)}</span>`
-        : `<span class="cronometro" data-desde="${desde}">${formatarDuracao(segundosDesde(desde))}</span><span>${rotuloTempo}</span>
-           <button class="botao secundario pequeno botao-cancelar-item" data-cancelar="${o.id}" title="Cancelar ocorrência">Cancelar</button>`}
-    </div>
-  </div>`;
+  const aberta = emAndamento(o.situacao);
+  const sel = E.ctx?.tipo === 'oc' && E.ctx.id === o.id;
+  return `<button class="cd-oc ${sel ? 'sel' : ''} ${alerta ? 'alerta' : ''} ${aberta ? '' : 'fechada'}" data-oc="${o.id}" style="--cp:${PRIORIDADES[o.prioridade]?.cor}">
+    <div style="min-width:0"><div class="num">${esc(o.numero)}</div><div class="t">${esc(tituloOc(o))}</div><div class="e">${esc(partesEndereco(o.endereco).p)}</div></div>
+    <div class="r">${aberta
+      ? `<div class="tempo" data-desde="${desde}">${formatarDuracao(segundosDesde(desde))}</div><div class="tempo-r">${pendente ? 'sem aceite' : o.situacao === 'aberta' ? 'esperando' : 'em curso'}</div>`
+      : `<div class="tempo-r">${hora(o.encerrada_em).slice(0, 5)}</div>`}</div>
+    <div class="c">${chipSitOc(o.situacao)}${vt ? `<span class="chip chip-viatura">${ICONE_TIPO[vt.tipo] || '🚑'} ${esc(vt.prefixo)}</span>` : ''}${o.situacao === 'cancelada' && o.motivo_cancelamento ? `<span class="chip" style="--c:#6b7280">${esc(o.motivo_cancelamento.slice(0, 28))}</span>` : ''}</div>
+  </button>`;
 }
 
-const EM_ATENDIMENTO = ['empenhada', 'no_local', 'transportando', 'no_hospital'];
-const GRUPOS_VIATURA = [
-  { chave: 'disponivel', rotulo: 'Disponíveis', cor: SITUACOES_VIATURA.disponivel.cor, filtro: (v) => v.situacao === 'disponivel' },
-  { chave: 'atendimento', rotulo: 'Em atendimento', cor: SITUACOES_VIATURA.empenhada.cor, filtro: (v) => EM_ATENDIMENTO.includes(v.situacao) },
-  { chave: 'indisponivel', rotulo: 'Indisponíveis', cor: SITUACOES_VIATURA.indisponivel.cor, filtro: (v) => v.situacao === 'indisponivel' },
-  { chave: 'fora', rotulo: 'Fora de serviço', cor: SITUACOES_VIATURA.fora_de_servico.cor, filtro: (v) => v.situacao === 'fora_de_servico' },
+const GRUPOS_VT = [
+  { chave: 'disponivel', rotulo: 'Disponíveis', cor: SITUACOES_VIATURA.disponivel.cor, f: (v) => v.situacao === 'disponivel' },
+  { chave: 'atendimento', rotulo: 'Em atendimento', cor: SITUACOES_VIATURA.empenhada.cor, f: (v) => EM_ATENDIMENTO.includes(v.situacao) },
+  { chave: 'indisponivel', rotulo: 'Indisponíveis', cor: SITUACOES_VIATURA.indisponivel.cor, f: (v) => v.situacao === 'indisponivel' },
+  { chave: 'fora', rotulo: 'Fora de serviço', cor: SITUACOES_VIATURA.fora_de_servico.cor, f: (v) => v.situacao === 'fora_de_servico' },
 ];
 
-// Viatura em serviço, mas nenhum aparelho da guarnição entrou no turno pelo app
-function semGuarnicaoNoApp(v) {
-  const t = turnoDe(v.id);
-  return v.situacao !== 'fora_de_servico' && (!t || !(t.usuarios || []).length);
-}
-
-function itemViatura(v) {
-  const t = turnoDe(v.id);
-  const base = porId(E.bases)[v.base_id];
-  const equipe = t ? (t.equipe || []).map((p) => p.nome).filter(Boolean).join(', ') : '';
-  const desp = E.despachos.find((d) => d.viatura_id === v.id);
-  const oc = desp && porId(E.ocorrencias)[desp.ocorrencia_id];
-  const aparelhos = t ? (t.usuarios || []).length : 0;
-  let acoes = '';
-  if (v.situacao === 'fora_de_servico') acoes = `<button class="botao verde pequeno" data-acao-vt="servico" data-vt="${v.id}">Colocar em serviço</button>`;
-  else if (v.situacao === 'disponivel') acoes = `<button class="botao secundario pequeno" data-acao-vt="indisponivel" data-vt="${v.id}">Indisponível</button><button class="botao secundario pequeno" data-acao-vt="retirar" data-vt="${v.id}">Tirar de serviço</button>`;
-  else if (v.situacao === 'indisponivel') acoes = `<button class="botao verde pequeno" data-acao-vt="disponivel" data-vt="${v.id}">Disponível</button><button class="botao secundario pequeno" data-acao-vt="retirar" data-vt="${v.id}">Tirar de serviço</button>`;
-  else if (oc) acoes = `<button class="botao azul pequeno" data-ver-oc="${oc.id}">Ver ocorrência</button>`;
-  const linhaInfo = oc
-    ? `${esc(oc.numero)} · ${esc(tituloOc(oc))}${desp.aceito_em ? '' : ' · <b>aguardando aceite</b>'}`
-    : (v.motivo_indisponivel ? esc(v.motivo_indisponivel) : (equipe ? '👥 ' + esc(equipe) : (base ? '🏠 ' + esc(base.nome) : '')));
-  return `<div class="item" data-viatura="${v.id}">
-    <div class="barra" style="background:${SITUACOES_VIATURA[v.situacao]?.cor}"></div>
-    <div style="min-width:0">
-      <div class="titulo">${esc(v.prefixo)} <small style="font-weight:600">${esc(v.tipo)}</small></div>
-      <div class="chips">${etiquetaSituacao(v.situacao, SITUACOES_VIATURA)}</div>
-      ${linhaInfo ? `<div class="sub" style="margin-top:.3rem">${linhaInfo}</div>` : ''}
-      ${v.situacao !== 'fora_de_servico' ? `<div class="sub">${aparelhos ? `📱 ${aparelhos} aparelho(s) no app` : '⚠ ninguém da guarnição no app (só rádio)'}</div>` : ''}
-    </div>
-    <div class="direita">
-      ${v.ultima_posicao_em ? `<span title="último toque com posição">📍 ${hora(v.ultima_posicao_em).slice(0, 5)}</span>` : ''}
-      <div class="acoes-item" style="flex-direction:column;align-items:flex-end">${acoes}</div>
-    </div>
-  </div>`;
-}
-
-function htmlAbaViaturas() {
-  const vts = [...E.viaturas].sort((a, b) => a.prefixo.localeCompare(b.prefixo));
-  const filtro = E.filtroViatura || null;
-  let html = `<div class="resumo-viaturas">
-    ${GRUPOS_VIATURA.map((g) => `<button data-filtro-vt="${g.chave}" class="${filtro === g.chave ? 'ativo' : ''}" style="--c:${g.cor}" title="Filtrar: ${g.rotulo}">
-        <b>${vts.filter(g.filtro).length}</b><span>${g.rotulo}</span></button>`).join('')}
-  </div>`;
-  if (perfil.papel === 'gestor') {
-    html += `<div class="barra-acoes-lista"><button class="botao pequeno" id="btn-cadastrar-vt">＋ Cadastrar viatura</button>
-      <a class="botao secundario pequeno" href="/gestao#viaturas">Editar cadastros</a></div>`;
-  }
-  if (!vts.length) {
-    return html + `<div class="lista-vazia">Nenhuma viatura cadastrada.${perfil.papel === 'gestor' ? '<br>Clique em “Cadastrar viatura”.' : '<br>Peça ao gestor para cadastrar.'}</div>`;
-  }
-  for (const g of GRUPOS_VIATURA) {
-    if (filtro && filtro !== g.chave) continue;
-    const grupo = vts.filter(g.filtro);
-    if (!grupo.length) continue;
-    html += `<div class="secao-lista">${g.rotulo} · ${grupo.length}</div>` + grupo.map(itemViatura).join('');
-  }
-  return html;
-}
-
-function abrirCadastroViatura() {
-  E.modo = 'cadastro';
-  E.selecionada = null;
-  abrirPainel('Cadastrar viatura', `<form id="form-viatura">
-    <label>Prefixo<input name="prefixo" required placeholder="ex.: USA-01, USB-03, ABTR-02"></label>
-    <label>Tipo<select name="tipo">${Object.entries(TIPOS_VIATURA).map(([k, t]) => `<option value="${k}">${esc(t)}</option>`).join('')}</select></label>
-    <label>Base<select name="base"><option value="">— sem base —</option>${E.bases.map((b) => `<option value="${b.id}">${esc(b.nome)}</option>`).join('')}</select></label>
-    <label style="display:flex;gap:.5rem;align-items:center"><input type="checkbox" name="servico" style="width:auto" checked> Já colocar em serviço (disponível para despacho)</label>
-    <button class="botao" type="submit" style="width:100%">Salvar viatura</button>
-    <p class="suave" style="font-size:.85rem">A base serve para mostrar a viatura no mapa antes do primeiro toque com GPS. Cadastre bases e hospitais em <a href="/gestao#bases">Gestão</a>.</p>
-  </form>`);
-  const f = $('#form-viatura');
-  f.prefixo.focus();
-  f.onsubmit = async (ev) => {
-    ev.preventDefault();
-    const b = f.querySelector('[type=submit]');
-    b.disabled = true;
-    try {
-      const id = await rpc('salvar_viatura', { p_id: null, p_prefixo: f.prefixo.value, p_tipo: f.tipo.value, p_base_id: f.base.value || null, p_ativa: true });
-      if (f.servico.checked) await rpc('colocar_em_servico', { p_viatura_id: id, p_client_id: novoClientId() });
-      aviso(`Viatura ${f.prefixo.value.toUpperCase()} cadastrada${f.servico.checked ? ' e em serviço' : ''}.`, 'ok');
-      await recarregar();
-      f.prefixo.value = '';
-      f.prefixo.focus();
-    } catch (e) { avisoErro(e); } finally { b.disabled = false; }
-  };
+function linhaViatura(v) {
+  const g = guarnicao(v);
+  const d = despachoDaViatura(v.id);
+  const oc = d && porId(E.ocorrencias)[d.ocorrencia_id];
+  const sel = E.ctx?.tipo === 'vt' && E.ctx.id === v.id;
+  return `<button class="cd-vt ${sel ? 'sel' : ''}" data-vt="${v.id}">
+    <span class="cd-placa" style="--c:${corVt(v.situacao)}">${esc(v.prefixo)}</span>
+    <span style="min-width:0"><span class="n">${esc(SITUACOES_VIATURA[v.situacao]?.rotulo)}${oc ? ` · ${esc(oc.numero.slice(-6))}` : ''}</span>
+      <span class="g ${g.semApp ? 'alerta-txt' : ''}" style="display:block">${esc(v.motivo_indisponivel || g.resumo)}</span></span>
+    <span class="suave" style="font-size:.74rem">${esc(v.tipo)}</span>
+  </button>`;
 }
 
 function renderLista() {
-  const lista = $('#lista');
-  const ativas = ordenarFila(E.ocorrencias.filter((o) => emAndamento(o.situacao)));
-  const abertas = ativas.filter((o) => o.situacao === 'aberta');
-  const andamento = ativas.filter((o) => o.situacao !== 'aberta');
-  const pendentesAlerta = E.despachos.filter((d) => !d.aceito_em && segundosDesde(d.enviado_em) > LIMITE_ACEITE);
-  const contFila = $('#cont-fila');
-  contFila.textContent = ativas.length;
-  contFila.classList.toggle('alerta', abertas.length > 0 || pendentesAlerta.length > 0);
-  $('#cont-viaturas').textContent = E.viaturas.filter((v) => v.situacao === 'disponivel').length;
-  $('#cont-fila-m').textContent = ativas.length;
-  $('#cont-viaturas-m').textContent = E.viaturas.filter((v) => v.situacao === 'disponivel').length;
-
+  const caixa = $('#lista');
   let html = '';
-  if (E.aba === 'fila') {
-    if (!ativas.length) html = '<div class="lista-vazia">Nenhuma ocorrência em andamento.<br><small>Use “+ Novo atendimento” ou busque um endereço.</small></div>';
-    if (abertas.length) html += `<div class="secao-lista">Aguardando despacho (${abertas.length})</div>` + abertas.map(itemOcorrencia).join('');
-    if (andamento.length) html += `<div class="secao-lista">Em andamento (${andamento.length})</div>` + andamento.map(itemOcorrencia).join('');
-  } else if (E.aba === 'viaturas') {
-    html = htmlAbaViaturas();
+  if (E.lista === 'ocorrencias') {
+    const ativas = ordenarFila(E.ocorrencias.filter((o) => emAndamento(o.situacao)));
+    const abertas = ativas.filter((o) => o.situacao === 'aberta');
+    const curso = ativas.filter((o) => o.situacao !== 'aberta');
+    if (!ativas.length) html += '<div class="cd-vazio"><b>Nenhuma ocorrência em andamento</b>Busque um endereço no topo para começar um atendimento.</div>';
+    if (abertas.length) html += `<div class="cd-grupo">Aguardando despacho · ${abertas.length}</div>` + abertas.map(linhaOcorrencia).join('');
+    if (curso.length) html += `<div class="cd-grupo">Em andamento · ${curso.length}</div>` + curso.map(linhaOcorrencia).join('');
+    const fechadas = E.ocorrencias.filter((o) => !emAndamento(o.situacao)).sort((a, b) => new Date(b.encerrada_em) - new Date(a.encerrada_em));
+    html += `<div class="cd-grupo">Encerradas (12 h) · ${fechadas.length}<button data-ver-encerradas>${E.verEncerradas ? 'ocultar' : 'mostrar'}</button></div>`;
+    if (E.verEncerradas) html += fechadas.map(linhaOcorrencia).join('') || '<div class="cd-vazio">Nenhuma.</div>';
   } else {
-    const fechadas = E.ocorrencias.filter((o) => !emAndamento(o.situacao))
-      .sort((a, b) => new Date(b.encerrada_em) - new Date(a.encerrada_em));
-    html = fechadas.length ? `<div class="secao-lista">Últimas 12 horas</div>` + fechadas.map(itemOcorrencia).join('')
-      : '<div class="lista-vazia">Nenhuma ocorrência encerrada nas últimas 12 horas.</div>';
+    const vts = [...E.viaturas].sort((a, b) => a.prefixo.localeCompare(b.prefixo));
+    html += `<div class="cd-resumo">${GRUPOS_VT.map((g) => `<button data-filtro="${g.chave}" class="${E.filtroVt === g.chave ? 'ativo' : ''}" style="--c:${g.cor}"><b>${vts.filter(g.f).length}</b><span>${g.rotulo}</span></button>`).join('')}</div>`;
+    if (ehGestor) html += '<div style="display:flex;gap:6px;margin:6px 0 2px"><button class="botao secundario pequeno" data-cadastrar>＋ Cadastrar viatura</button><a class="botao secundario pequeno" href="/gestao#viaturas">Cadastros</a></div>';
+    if (!vts.length) html += `<div class="cd-vazio"><b>Nenhuma viatura cadastrada</b>${ehGestor ? 'Use “Cadastrar viatura”.' : 'Peça ao gestor para cadastrar.'}</div>`;
+    for (const g of GRUPOS_VT) {
+      if (E.filtroVt && E.filtroVt !== g.chave) continue;
+      const lista = vts.filter(g.f);
+      if (lista.length) html += `<div class="cd-grupo">${g.rotulo} · ${lista.length}</div>` + lista.map(linhaViatura).join('');
+    }
   }
-  lista.innerHTML = html;
-
-  $$('[data-id]', lista).forEach((el) => {
-    el.onclick = (ev) => { if (!ev.target.closest('button')) selecionar(el.dataset.id); };
-  });
-  $$('[data-cancelar]', lista).forEach((b) => { b.onclick = () => cancelarOcorrencia(b.dataset.cancelar); });
-  $$('[data-viatura]', lista).forEach((el) => {
-    el.onclick = (ev) => {
-      if (ev.target.closest('button')) return;
-      const v = porId(E.viaturas)[el.dataset.viatura];
-      const p = posicaoViatura(v);
-      if (p) { definirVista('mapa'); mapa.flyTo([p.lat, p.lng], 15); }
-      else aviso('Viatura sem posição conhecida (sem toque com GPS e sem base com coordenada).');
-    };
-  });
-  $$('[data-acao-vt]', lista).forEach((b) => { b.onclick = () => acaoViatura(b.dataset.vt, b.dataset.acaoVt); });
-  $$('[data-ver-oc]', lista).forEach((b) => { b.onclick = () => selecionar(b.dataset.verOc); });
-  $$('[data-filtro-vt]', lista).forEach((b) => {
-    b.onclick = () => { E.filtroViatura = E.filtroViatura === b.dataset.filtroVt ? null : b.dataset.filtroVt; renderLista(); };
-  });
-  const bc = $('#btn-cadastrar-vt');
+  caixa.innerHTML = html;
+  $$('[data-oc]', caixa).forEach((b) => { b.onclick = () => abrirOcorrencia(b.dataset.oc); });
+  $$('[data-vt]', caixa).forEach((b) => { b.onclick = () => abrirViatura(b.dataset.vt); });
+  $$('[data-filtro]', caixa).forEach((b) => { b.onclick = () => { E.filtroVt = E.filtroVt === b.dataset.filtro ? null : b.dataset.filtro; renderLista(); }; });
+  const be = $('[data-ver-encerradas]', caixa);
+  if (be) be.onclick = () => { E.verEncerradas = !E.verEncerradas; renderLista(); };
+  const bc = $('[data-cadastrar]', caixa);
   if (bc) bc.onclick = abrirCadastroViatura;
 }
 
-async function acaoViatura(id, acao) {
-  const v = porId(E.viaturas)[id];
+// ===================================================================== painel de contexto (direita)
+const painel = $('#contexto');
+const conteudo = $('#contexto-conteudo');
+$('#contexto-alca').onclick = () => painel.classList.toggle('expandido');
+
+function mostrarPainel() {
+  painel.classList.remove('oculto');
+  document.body.classList.add('contexto-aberto');
+  if (ehCelular()) definirNav('mapa');
+}
+
+function fecharContexto() {
+  E.ctx = null;
+  E.escolha = undefined;
+  removerPonto();
+  painel.classList.add('oculto');
+  painel.classList.remove('expandido');
+  document.body.classList.remove('contexto-aberto');
+  renderLista();
+  renderMapa();
+}
+
+// No novo atendimento, uma atualização só redesenha as viaturas (não perde o que foi digitado)
+function renderContexto(porAtualizacao = false) {
+  if (!E.ctx) return;
+  if (E.ctx.tipo === 'novo') {
+    if (porAtualizacao) { desenharOpcoes(); atualizarBotaoPrincipal(); return; }
+    renderNovo();
+    return;
+  }
+  if (E.ctx.tipo === 'cadastro') { if (!porAtualizacao) renderCadastroViatura(); return; }
+  const rolagem = $('.cd-corpo', conteudo)?.scrollTop || 0;
+  const escolhaMarcada = $('#opcoes-vt input[name=vt]:checked', conteudo)?.value;
+  if (escolhaMarcada !== undefined) E.escolha = escolhaMarcada;
+  if (E.ctx.tipo === 'oc') renderOcorrencia();
+  if (E.ctx.tipo === 'vt') renderViatura();
+  const corpo = $('.cd-corpo', conteudo);
+  if (corpo) corpo.scrollTop = rolagem;
+}
+
+function cabeca(sobre, titulo, chips = '') {
+  return `<div class="cd-cabeca"><div class="tit"><div class="sobre">${sobre}</div><h2>${titulo}</h2>${chips ? `<div class="chips">${chips}</div>` : ''}</div>
+    <button class="cd-fechar" data-fechar aria-label="Fechar">×</button></div>`;
+}
+function ligarFechar() { const b = $('[data-fechar]', conteudo); if (b) b.onclick = fecharContexto; }
+
+// ---------------------------------------------------------------- escolha da viatura
+function chaveEta(v, ponto) { const o = posicaoViatura(v); return o && ponto ? `${o.lat},${o.lng}|${ponto.lat},${ponto.lng}` : null; }
+
+function opcoesOrdenadas(ponto) {
+  const lista = sugerirViaturas(E.viaturas, ponto, E.bases).map((v) => ({ ...v, eta: E.etas[chaveEta(v, ponto)] }));
+  return lista.sort((a, b) => (a.eta?.duracao_s ?? (a.distancia_km ?? 1e6) * 100) - (b.eta?.duracao_s ?? (b.distancia_km ?? 1e6) * 100));
+}
+function escolhaAtual(ponto) {
+  if (E.escolha === '') return null;
+  if (E.escolha) return porId(E.viaturas)[E.escolha] || null;
+  return ponto ? opcoesOrdenadas(ponto)[0] || null : null;
+}
+
+async function calcularEtas(ponto) {
+  if (!ponto) return;
+  const perto = sugerirViaturas(E.viaturas, ponto, E.bases).filter((v) => v.origem).slice(0, 5);
+  const faltam = perto.filter((v) => !E.etas[chaveEta(v, ponto)]);
+  if (!faltam.length) return;
+  await Promise.all(faltam.map(async (v) => {
+    const k = chaveEta(v, ponto);
+    const r = await buscarRota(v.origem, ponto);
+    E.etas[k] = r ? { duracao_s: r.duracao_s, distancia_m: r.distancia_m } : { duracao_s: null, distancia_m: (v.distancia_km || 0) * 1000 };
+    if (r) E.rotas[k] = r;
+  }));
+  const atual = pontoDoContexto();
+  if (atual && atual.lat === ponto.lat && atual.lng === ponto.lng) { desenharOpcoes(); atualizarBotaoPrincipal(); renderMapa(); }
+}
+
+function htmlOpcoes(ponto) {
+  const opcoes = opcoesOrdenadas(ponto);
+  const marcada = E.escolha === '' ? '' : (E.escolha || opcoes[0]?.id || '');
+  const fora = E.viaturas.filter((v) => v.situacao === 'fora_de_servico');
+  const linha = (v, foraDeServico = false) => {
+    const g = guarnicao(v);
+    const eta = v.eta?.duracao_s != null ? `<b>${formatarDuracao(v.eta.duracao_s)}</b><span>${formatarDistancia(v.eta.distancia_m / 1000)}</span>`
+      : v.distancia_km != null ? `<b>${formatarDistancia(v.distancia_km)}</b><span>${v.origem?.fonte === 'base' ? 'da base' : 'em linha reta'}</span>` : '<span>sem posição</span>';
+    return `<label class="cd-opcao"><input type="radio" name="vt" value="${v.id}" ${marcada === v.id ? 'checked' : ''} ${foraDeServico ? 'data-fora="1"' : ''}>
+      <span class="cd-placa" style="--c:${corVt(v.situacao)}">${esc(v.prefixo)}</span>
+      <span style="min-width:0"><span class="n">${esc(v.tipo)} · ${esc(SITUACOES_VIATURA[v.situacao]?.rotulo)}</span>
+        <span class="g ${g.semApp ? 'alerta-txt' : ''}" style="display:block">${esc(g.resumo)}</span></span>
+      <span class="eta">${foraDeServico ? '<span>pôr em<br>serviço</span>' : eta}</span></label>`;
+  };
+  let html = '<div class="cd-opcoes">';
+  html += opcoes.length ? opcoes.map((v) => linha(v)).join('') : `<div class="cd-alerta cinza" style="margin-top:0">Nenhuma viatura disponível agora.${fora.length ? ' Coloque uma em serviço abaixo.' : ''}</div>`;
+  if (fora.length) {
+    html += `<details class="cd-opcao-fora" ${opcoes.length ? '' : 'open'}><summary>Fora de serviço (${fora.length}) — pôr em serviço e despachar</summary>
+      <div class="cd-opcoes">${fora.map((v) => linha(v, true)).join('')}</div></details>`;
+  }
+  html += `<label class="cd-opcao sem"><input type="radio" name="vt" value="" ${marcada === '' ? 'checked' : ''}>Registrar sem despachar agora</label>`;
+  return html + '</div>';
+}
+
+function desenharOpcoes() {
+  const caixa = $('#opcoes-vt', conteudo);
+  if (!caixa) return;
+  caixa.innerHTML = htmlOpcoes(pontoDoContexto());
+  caixa.onchange = (ev) => {
+    if (ev.target.name !== 'vt') return;
+    E.escolha = ev.target.value;
+    atualizarBotaoPrincipal();
+    renderMapa();
+  };
+}
+
+function viaturaMarcada() {
+  const r = $('#opcoes-vt input[name=vt]:checked', conteudo);
+  if (!r || !r.value) return null;
+  return { v: porId(E.viaturas)[r.value], fora: Boolean(r.dataset.fora) };
+}
+
+function atualizarBotaoPrincipal() {
+  const b = $('#btn-principal', conteudo);
+  if (!b) return;
+  const m = viaturaMarcada();
+  const novo = E.ctx?.tipo === 'novo';
+  if (!m) {
+    b.textContent = novo ? 'Registrar ocorrência sem despacho' : 'Escolha uma viatura';
+    b.disabled = !novo;
+    b.className = 'cd-btn-principal azul';
+  } else {
+    b.disabled = false;
+    b.className = 'cd-btn-principal';
+    b.innerHTML = `${m.fora ? 'Pôr em serviço e despachar' : 'Despachar'} ${esc(m.v.prefixo)} <span aria-hidden="true">→</span>`;
+  }
+}
+
+// ---------------------------------------------------------------- novo atendimento
+function htmlPrecisao() {
+  const p = E.ponto;
+  if (!p) return '';
+  if (p.precisao === 'exato') return '<div class="cd-precisao ok">✓ <span>Número encontrado. Confira a gota no mapa.</span></div>';
+  if (p.precisao === 'link') return '<div class="cd-precisao ok">✓ <span>Local exato vindo do Google Maps.</span></div>';
+  if (p.precisao === 'aprox') return '<div class="cd-precisao aprox">⚠ <span><b>Número aproximado</b>: a gota está na rua. Arraste até o imóvel ou cole na busca o link do Google Maps.</span></div>';
+  return `<div class="cd-precisao manual">✋ <span>Ponto marcado à mão.${p.perto ? ` Perto de: ${esc(p.perto)}` : ''} Arraste a gota se precisar.</span></div>`;
+}
+const linkGoogle = (texto, p) => (texto
+  ? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(texto)}`
+  : `https://www.google.com/maps/search/?api=1&query=${p.lat},${p.lng}`);
+
+function renderNovo() {
+  const p = E.ponto;
+  const end = partesEndereco(p.endereco);
+  const naturezas = E.naturezas.map((n) => `<option value="${n.id}" data-p="${n.prioridade_padrao}">${esc(n.nome)}</option>`).join('');
+  conteudo.innerHTML = `${cabeca('Novo atendimento', 'Confirme o local e despache')}
+  <div class="cd-corpo"><form id="form-novo" autocomplete="off">
+    <div class="cd-sec">
+      <div class="cd-end"><div class="pino">📍</div><div style="min-width:0;flex:1">
+        <div class="p" id="end-p">${esc(end.p || 'Local marcado no mapa')}</div>
+        ${end.s ? `<div class="s">${esc(end.s)}</div>` : ''}
+        <div class="coord" id="end-coord">${p.lat.toFixed(6)}, ${p.lng.toFixed(6)}</div>
+      </div></div>
+      <div id="precisao">${htmlPrecisao()}</div>
+      <div class="cd-end-acoes">
+        <a class="botao secundario pequeno" id="btn-conferir" target="_blank" rel="noopener" href="${linkGoogle(end.p ? [end.p, end.s].filter(Boolean).join(', ') : '', p)}">Conferir no Google Maps ↗</a>
+        <button type="button" class="botao secundario pequeno" id="btn-editar-end">Editar endereço</button>
+      </div>
+      <div class="cd-editar-end oculto" id="caixa-editar-end"><textarea name="endereco" rows="2">${esc(p.endereco || '')}</textarea></div>
+    </div>
+    <div class="cd-sec">
+      <label class="cd-campo">O que aconteceu<textarea name="descricao" rows="2" required placeholder="Ex.: queda de moto, vítima consciente"></textarea></label>
+      <label class="cd-campo">Natureza <small>(opcional)</small><select name="natureza"><option value="">—</option>${naturezas}</select></label>
+      <div class="cd-campo" style="margin-bottom:4px">Prioridade
+        <div class="cd-prio">${Object.entries(PRIORIDADES).map(([k, v]) => `<label class="${k}"><input type="radio" name="prioridade" value="${k}" ${k === 'amarelo' ? 'checked' : ''}><span>${v.rotulo}</span></label>`).join('')}</div>
+      </div>
+      <details class="cd-mais"><summary>＋ Solicitante, telefone, referência, vítimas</summary>
+        <div class="cd-campo-linha"><label class="cd-campo">Telefone<input name="telefone" type="tel" inputmode="tel"></label><label class="cd-campo">Nome<input name="nome"></label></div>
+        <div class="cd-campo-linha"><label class="cd-campo">Referência<input name="referencia"></label><label class="cd-campo" style="flex:0 0 90px">Vítimas<input name="vitimas" type="number" min="0" value="1"></label></div>
+      </details>
+    </div>
+    <div class="cd-sec">
+      <div class="cd-sec-t">Viatura <span style="text-transform:none;letter-spacing:0;font-weight:500">mais rápida primeiro</span></div>
+      <div id="opcoes-vt"></div>
+    </div>
+  </form></div>
+  <div class="cd-rodape"><button class="cd-btn-principal" id="btn-principal" form="form-novo" type="submit">Despachar</button></div>`;
+  ligarFechar();
+  const f = $('#form-novo');
+  f.natureza.onchange = () => { const pr = f.natureza.selectedOptions[0]?.dataset.p; if (pr) f.querySelector(`[name=prioridade][value=${pr}]`).checked = true; };
+  $('#btn-editar-end').onclick = () => { $('#caixa-editar-end').classList.toggle('oculto'); f.endereco.focus(); };
+  f.endereco.addEventListener('input', () => {
+    E.ponto.endereco = f.endereco.value; E.ponto.editado = true;
+    $('#end-p').textContent = partesEndereco(f.endereco.value).p || 'Local marcado no mapa';
+    $('#btn-conferir').href = linkGoogle(f.endereco.value.replace(/ — /g, ', '), E.ponto);
+  });
+  f.onsubmit = criarEDespachar;
+  desenharOpcoes();
+  atualizarBotaoPrincipal();
+  calcularEtas(E.ponto);
+  if (!ehCelular()) setTimeout(() => f.descricao.focus(), 60);
+}
+
+async function criarEDespachar(ev) {
+  ev.preventDefault();
+  const f = ev.target;
+  const m = viaturaMarcada();
+  const botao = $('#btn-principal', conteudo);
+  if (!f.descricao.value.trim()) { f.descricao.focus(); aviso('Descreva rapidamente o que aconteceu.', 'alerta'); return; }
+  if (m && !await dialogo({ titulo: `Despachar ${m.v.prefixo}?`, texto: `${partesEndereco(E.ponto.endereco).p || 'Local marcado'} — a guarnição da ${m.v.prefixo} recebe o chamado no app.`, confirmar: m.fora ? 'Pôr em serviço e despachar' : 'Despachar' })) return;
+  botao.disabled = true;
+  let criada = null;
+  try {
+    criada = await rpc('criar_ocorrencia', {
+      p_endereco: (f.endereco.value || E.ponto.endereco || `Coordenada ${E.ponto.lat.toFixed(6)}, ${E.ponto.lng.toFixed(6)}`).trim(),
+      p_lat: E.ponto.lat, p_lng: E.ponto.lng,
+      p_natureza_id: f.natureza.value || null, p_prioridade: f.prioridade.value,
+      p_n_vitimas: Number(f.vitimas.value || 1), p_descricao: f.descricao.value,
+      p_solicitante_nome: f.nome.value, p_solicitante_telefone: f.telefone.value, p_referencia: f.referencia.value,
+      p_atendimento_iniciado_em: E.inicioAtendimento, p_client_id: E.clientIdForm,
+    });
+    if (m) {
+      if (m.fora) await rpc('colocar_em_servico', { p_viatura_id: m.v.id, p_client_id: novoClientId() });
+      await rpc('despachar', { p_ocorrencia_id: criada.ocorrencia_id, p_viatura_id: m.v.id, p_client_id: novoClientId() });
+      aviso(`${criada.numero} despachada para ${m.v.prefixo}. Aguardando aceite da guarnição.`, 'ok', 7000);
+    } else {
+      aviso(`${criada.numero} registrada. Despache quando houver viatura.`, 'ok');
+    }
+  } catch (e) {
+    avisoErro(e);
+    if (criada) aviso(`${criada.numero} foi criada, mas o despacho falhou. Despache pelo painel.`, 'alerta', 9000);
+  }
+  botao.disabled = false;
+  if (criada) {
+    $('#busca').value = '';
+    removerPonto();
+    E.escolha = undefined;
+    E.inicioAtendimento = null;
+    E.ctx = { tipo: 'oc', id: criada.ocorrencia_id };
+    await recarregar();
+    abrirOcorrencia(criada.ocorrencia_id);
+  }
+}
+
+// ---------------------------------------------------------------- ocorrência
+const ETAPAS = [
+  ['aberta', 'Aberta'], ['despachada', 'Despachada'], ['a_caminho', 'A caminho'], ['no_local', 'No local'],
+  ['transportando', 'Transporte'], ['no_hospital', 'Hospital'], ['encerrada', 'Encerrada'],
+];
+function htmlEtapas(o) {
+  if (o.situacao === 'cancelada') return `<div class="cd-alerta cinza" style="margin:0">Cancelada${o.motivo_cancelamento ? ': ' + esc(o.motivo_cancelamento) : ''}</div>`;
+  const comHospital = o.desfecho === 'encaminhado_hospital' || ['transportando', 'no_hospital'].includes(o.situacao);
+  const etapas = ETAPAS.filter(([k]) => comHospital || !['transportando', 'no_hospital'].includes(k));
+  const idx = etapas.findIndex(([k]) => k === o.situacao);
+  return `<div class="cd-etapas">${etapas.map(([, r], i) => `<div class="cd-etapa ${i < idx || o.situacao === 'encerrada' ? 'feita' : i === idx ? 'atual' : ''}"><i></i>${r}</div>`).join('')}</div>`;
+}
+
+function htmlQap(o, v) {
+  const ev = [...E.eventos].reverse().find((e) => e.tipo === 'aceita');
+  if (!ev) return '';
+  if (ev.lat == null) return `<div class="cd-alerta cinza">QAP às ${hora(ev.em).slice(0, 5)} — o aparelho não informou a posição.</div>`;
+  const base = porId(E.bases)[v.base_id];
+  const dBase = base && base.lat != null ? distanciaKm(ev, base) : null;
+  return `<div class="cd-alerta verde">📍 QAP às ${hora(ev.em).slice(0, 5)}: a ${formatarDistancia(distanciaKm(ev, o))} do local${dBase != null ? ` · ${dBase < 0.3 ? 'estava na base' : 'a ' + formatarDistancia(dBase) + ' da base'}` : ''}</div>`;
+}
+
+function botoesRadio(acao) {
+  return {
+    responder: '<button type="button" class="botao secundario pequeno" data-radio="aceitar">Aceite</button><button type="button" class="botao secundario pequeno" data-radio="recusar">Recusa</button>',
+    no_local: '<button type="button" class="botao secundario pequeno" data-radio="no_local">Chegou no local</button>',
+    desfecho: '<button type="button" class="botao secundario pequeno" data-radio="desfecho">Desfecho</button>',
+    no_hospital: '<button type="button" class="botao secundario pequeno" data-radio="no_hospital">Chegou no hospital</button>',
+    liberada: '<button type="button" class="botao secundario pequeno" data-radio="liberada">Liberada</button>',
+  }[acao] || '';
+}
+
+function renderOcorrencia() {
+  const o = porId(E.ocorrencias)[E.ctx.id];
+  if (!o) { fecharContexto(); return; }
+  const d = despachoDe(o.id);
+  const v = d && porId(E.viaturas)[d.viatura_id];
+  const vts = porId(E.viaturas);
+  const prio = PRIORIDADES[o.prioridade];
+  const end = partesEndereco(o.endereco);
+  const pendente = d && !d.aceito_em;
+  const seg = pendente ? segundosDesde(d.enviado_em) : 0;
+  const radio = botoesRadio(proximaAcaoGuarnicao(o.situacao));
+  let html = cabeca(`${esc(o.numero)} · há <span data-desde="${o.criada_em}">${formatarDuracao(segundosDesde(o.criada_em))}</span>`, esc(tituloOc(o)),
+    chipSitOc(o.situacao) + chip(`Prioridade ${prio?.rotulo}`, prio?.cor));
+  html += '<div class="cd-corpo">';
+  html += `<div class="cd-sec">${htmlEtapas(o)}</div>`;
+  html += `<div class="cd-sec"><div class="cd-end"><div class="pino">📍</div><div style="min-width:0;flex:1"><div class="p">${esc(end.p)}</div>${end.s ? `<div class="s">${esc(end.s)}</div>` : ''}${o.referencia ? `<div class="s">Ref.: ${esc(o.referencia)}</div>` : ''}</div></div>
+    <div class="cd-end-acoes"><button type="button" class="botao secundario pequeno" data-ver-local>Ver no mapa</button>
+      <a class="botao secundario pequeno" target="_blank" rel="noopener" href="https://www.google.com/maps/search/?api=1&query=${o.lat},${o.lng}">Google Maps ↗</a></div></div>`;
+  if (o.situacao === 'aberta') {
+    html += '<div class="cd-sec"><div class="cd-sec-t">Escolha a viatura <span style="text-transform:none;letter-spacing:0;font-weight:500">mais rápida primeiro</span></div><div id="opcoes-vt"></div></div>';
+  }
+  if (d && v) {
+    const g = guarnicao(v);
+    html += `<div class="cd-sec"><div class="cd-sec-t">Viatura empenhada <button type="button" class="botao secundario pequeno" data-abrir-vt="${v.id}">Detalhes</button></div>
+      <div class="cd-vt-card"><span class="cd-placa" style="--c:${corVt(v.situacao)}">${esc(v.prefixo)}</span>
+        <div><div style="font-weight:700">${esc(TIPOS_VIATURA[v.tipo] || v.tipo)}</div><div class="suave" style="font-size:.84rem">Despachada ${hora(d.enviado_em).slice(0, 5)}${d.aceito_em ? ` · aceita ${hora(d.aceito_em).slice(0, 5)}` : ''}</div></div></div>
+      ${pendente ? `<div class="cd-alerta ${seg > LIMITE_ACEITE ? 'vermelho' : 'cinza'}">${seg > LIMITE_ACEITE ? '⚠ Sem aceite há' : 'Aguardando aceite há'} <span data-desde="${d.enviado_em}">${formatarDuracao(seg)}</span>${seg > LIMITE_ACEITE ? ' — contate por rádio.' : ''}</div>` : ''}
+      ${g.semApp ? '<div class="cd-alerta vermelho">Ninguém da guarnição está no app: passe a ocorrência por rádio e registre abaixo.</div>' : ''}
+      ${htmlQap(o, v)}
+      ${g.equipe.length ? `<ul class="cd-guarnicao">${g.equipe.map((p) => `<li>${esc(p.nome)}<span>${esc(p.funcao || '')}</span></li>`).join('')}</ul>` : ''}
+      ${radio ? `<details class="cd-radio"><summary>Registrar informação recebida por rádio</summary><div class="acoes">${radio}</div></details>` : ''}
+    </div>`;
+  }
+  html += `<div class="cd-sec"><div class="cd-sec-t">Dados <a href="/ficha?id=${o.id}" target="_blank" rel="noopener">Ficha / PDF ↗</a></div><dl class="cd-info">
+    ${o.naturezas?.nome && o.descricao ? `<dt>Relato</dt><dd>${esc(o.descricao)}</dd>` : ''}
+    <dt>Solicitante</dt><dd>${esc(o.solicitante_nome || '—')}${o.solicitante_telefone ? ` · <a href="tel:${esc(o.solicitante_telefone)}">${esc(o.solicitante_telefone)}</a>` : ''}</dd>
+    <dt>Vítimas</dt><dd>${o.n_vitimas}</dd>
+    <dt>Criada</dt><dd>${dataHora(o.criada_em)}</dd>
+    ${o.desfecho ? `<dt>Desfecho</dt><dd>${esc(DESFECHOS[o.desfecho]?.rotulo)}${o.hospitais?.nome ? ' → ' + esc(o.hospitais.nome) : ''}${o.observacao_desfecho ? `<br><small>${esc(o.observacao_desfecho)}</small>` : ''}</dd>` : ''}
+  </dl></div>`;
+  html += `<div class="cd-sec"><div class="cd-sec-t">Linha do tempo</div><ul class="linha-tempo">${E.eventos.map((ev) => `<li>
+      <span class="quando">${hora(ev.em).slice(0, 5)}</span>${esc(TIPOS_EVENTO[ev.tipo] || ev.tipo)}${ev.viatura_id && vts[ev.viatura_id] ? ` · <b>${esc(vts[ev.viatura_id].prefixo)}</b>` : ''}
+      ${ev.motivo ? `<br><small>${esc(ev.motivo)}</small>` : ''}${new Date(ev.recebido_em) - new Date(ev.em) > 60000 ? `<br><span class="atrasado">enviado sem internet — recebido ${hora(ev.recebido_em).slice(0, 5)}</span>` : ''}
+    </li>`).join('') || '<li>Carregando…</li>'}</ul></div>`;
+  html += '</div>';
+  if (o.situacao === 'aberta') {
+    html += `<div class="cd-rodape"><button class="cd-btn-principal" id="btn-principal" type="button">Despachar</button>
+      <button type="button" class="botao perigo bloco" data-cancelar>Cancelar ocorrência</button></div>`;
+  } else if (emAndamento(o.situacao)) {
+    html += '<div class="cd-rodape"><button type="button" class="botao perigo bloco" data-cancelar>Cancelar ocorrência</button></div>';
+  }
+  conteudo.innerHTML = html;
+  ligarFechar();
+  $('[data-ver-local]', conteudo).onclick = () => centralizar(o.lat, o.lng, 17);
+  const bv = $('[data-abrir-vt]', conteudo);
+  if (bv) bv.onclick = () => abrirViatura(bv.dataset.abrirVt);
+  const bc = $('[data-cancelar]', conteudo);
+  if (bc) bc.onclick = () => cancelarOcorrencia(o.id);
+  if (o.situacao === 'aberta') {
+    desenharOpcoes();
+    atualizarBotaoPrincipal();
+    $('#btn-principal', conteudo).onclick = () => despacharOcorrencia(o);
+    calcularEtas({ lat: o.lat, lng: o.lng });
+  }
+  $$('[data-radio]', conteudo).forEach((b) => { b.onclick = () => registrarRadio(o, d, b.dataset.radio); });
+}
+
+async function despacharOcorrencia(o) {
+  const m = viaturaMarcada();
+  if (!m) return;
+  if (!await dialogo({ titulo: `Despachar ${m.v.prefixo}?`, texto: `${o.numero} · ${tituloOc(o)} — a guarnição da ${m.v.prefixo} recebe o chamado no app.`, confirmar: m.fora ? 'Pôr em serviço e despachar' : 'Despachar' })) return;
+  const b = $('#btn-principal', conteudo);
+  b.disabled = true;
+  try {
+    if (m.fora) await rpc('colocar_em_servico', { p_viatura_id: m.v.id, p_client_id: novoClientId() });
+    await rpc('despachar', { p_ocorrencia_id: o.id, p_viatura_id: m.v.id, p_client_id: novoClientId() });
+    aviso(`${m.v.prefixo} despachada para ${o.numero}. Aguardando aceite.`, 'ok');
+    E.escolha = undefined;
+    await recarregar();
+  } catch (e) { avisoErro(e); b.disabled = false; }
+}
+
+async function cancelarOcorrencia(id) {
+  const o = porId(E.ocorrencias)[id];
+  if (!o) return;
+  const d = despachoDe(id);
+  const v = d && porId(E.viaturas)[d.viatura_id];
+  const motivo = await dialogo({
+    titulo: `Cancelar ${o.numero}?`,
+    texto: `${tituloOc(o)}.${v ? ` A ${v.prefixo} é liberada e a guarnição é avisada.` : ''} Nada é apagado: fica registrado com o motivo.`,
+    opcoes: MOTIVOS_CANCELAMENTO, campo: 'Observação (obrigatória em “Outro”)', confirmar: 'Cancelar ocorrência', perigo: true,
+  });
+  if (!motivo) return;
+  try {
+    await rpc('cancelar_ocorrencia', { p_ocorrencia_id: id, p_motivo: motivo, p_client_id: novoClientId() });
+    aviso(`${o.numero} cancelada${v ? `; ${v.prefixo} disponível` : ''}.`, 'ok');
+    await recarregar();
+  } catch (e) { avisoErro(e); }
+}
+
+async function registrarRadio(o, d, tipo) {
+  try {
+    const cid = novoClientId();
+    if (tipo === 'aceitar') {
+      if (!await dialogo({ titulo: 'Registrar aceite recebido por rádio?' })) return;
+      await rpc('responder_despacho', { p_despacho_id: d.id, p_aceitar: true, p_client_id: cid });
+    } else if (tipo === 'recusar') {
+      const motivo = await dialogo({ titulo: 'Recusa recebida por rádio', opcoes: MOTIVOS_RECUSA, campo: 'Observação', confirmar: 'Registrar recusa' });
+      if (!motivo) return;
+      await rpc('responder_despacho', { p_despacho_id: d.id, p_aceitar: false, p_motivo: motivo, p_client_id: cid });
+    } else if (tipo === 'desfecho') {
+      const r = await dialogoDesfecho(o);
+      if (!r) return;
+      await rpc('encerrar_ocorrencia', { p_ocorrencia_id: o.id, p_desfecho: r.desfecho, p_hospital_id: r.hospital || null, p_observacao: r.observacao, p_client_id: cid });
+    } else {
+      if (!await dialogo({ titulo: `Registrar “${TIPOS_EVENTO[tipo]}” informado por rádio?` })) return;
+      await rpc('registrar_evento', { p_ocorrencia_id: o.id, p_tipo: tipo, p_client_id: cid });
+    }
+    aviso('Registrado.', 'ok');
+    await recarregar();
+  } catch (e) { avisoErro(e); }
+}
+
+function dialogoDesfecho(o) {
+  return new Promise((resolver) => {
+    const dlg = document.createElement('dialog');
+    dlg.className = 'dialogo';
+    dlg.innerHTML = `<form method="dialog"><h2>Desfecho de ${esc(o.numero)}</h2>
+      <label>Desfecho<select name="desfecho" required><option value="">Escolha…</option>${Object.entries(DESFECHOS).map(([k, v]) => `<option value="${k}">${esc(v.rotulo)}</option>`).join('')}</select></label>
+      <label class="oculto" data-hosp>Hospital de destino<select name="hospital"><option value="">Escolha…</option>${E.hospitais.map((h) => `<option value="${h.id}">${esc(h.nome)}</option>`).join('')}</select></label>
+      <label>Observação<textarea name="observacao" rows="2"></textarea></label>
+      <div class="acoes"><button type="button" class="botao secundario" data-voltar>Voltar</button><button class="botao" type="submit">Registrar</button></div></form>`;
+    document.body.appendChild(dlg);
+    const f = dlg.querySelector('form');
+    let r = null;
+    f.desfecho.onchange = () => { const x = DESFECHOS[f.desfecho.value]?.exigeHospital; dlg.querySelector('[data-hosp]').classList.toggle('oculto', !x); f.hospital.required = Boolean(x); };
+    dlg.querySelector('[data-voltar]').onclick = () => dlg.close();
+    f.onsubmit = (ev) => { ev.preventDefault(); r = { desfecho: f.desfecho.value, hospital: f.hospital.value, observacao: f.observacao.value }; dlg.close(); };
+    dlg.addEventListener('close', () => { dlg.remove(); resolver(r); });
+    dlg.showModal();
+  });
+}
+
+// ---------------------------------------------------------------- viatura
+function renderViatura() {
+  const v = porId(E.viaturas)[E.ctx.id];
+  if (!v) { fecharContexto(); return; }
+  const g = guarnicao(v);
+  const d = despachoDaViatura(v.id);
+  const o = d && porId(E.ocorrencias)[d.ocorrencia_id];
+  const base = porId(E.bases)[v.base_id];
+  let html = cabeca(esc(TIPOS_VIATURA[v.tipo] || v.tipo), `${ICONE_TIPO[v.tipo] || '🚑'} ${esc(v.prefixo)}`,
+    chipSitVt(v.situacao) + (v.situacao === 'disponivel' ? chip('Pode ser despachada', '#15803d') : ''));
+  html += '<div class="cd-corpo">';
+  if (o) {
+    html += `<div class="cd-sec"><div class="cd-sec-t">Ocorrência atual</div><button class="cd-oc" data-oc="${o.id}" style="--cp:${PRIORIDADES[o.prioridade]?.cor};margin:0">
+      <div style="min-width:0"><div class="num">${esc(o.numero)}</div><div class="t">${esc(tituloOc(o))}</div><div class="e">${esc(partesEndereco(o.endereco).p)}</div></div>
+      <div class="r">${chipSitOc(o.situacao)}</div></button></div>`;
+  }
+  html += `<div class="cd-sec"><div class="cd-sec-t">Guarnição vinculada</div>
+    ${v.situacao === 'fora_de_servico' ? '<div class="cd-alerta cinza" style="margin:0">Fora de serviço: sem turno aberto.</div>'
+      : `${g.aparelhos ? `<div class="cd-alerta verde" style="margin:0">📱 ${g.aparelhos} aparelho(s) da guarnição no app — recebem o chamado.</div>` : '<div class="cd-alerta vermelho" style="margin:0">Nenhum aparelho da guarnição entrou no app. Despacho só por rádio.</div>'}
+        ${g.equipe.length ? `<ul class="cd-guarnicao">${g.equipe.map((p) => `<li>${esc(p.nome)}<span>${esc(p.funcao || '')}</span></li>`).join('')}</ul>` : '<p class="suave" style="font-size:.85rem;margin:.6rem 0 0">Equipe não informada no turno.</p>'}`}
+  </div>`;
+  html += `<div class="cd-sec"><div class="cd-sec-t">Informações</div><dl class="cd-info">
+    <dt>Base</dt><dd>${esc(base?.nome || '—')}</dd>
+    <dt>Turno</dt><dd>${g.t ? `desde ${dataHora(g.t.inicio)}` : '—'}</dd>
+    <dt>Posição</dt><dd>${v.ultima_posicao_em ? `último toque às ${hora(v.ultima_posicao_em).slice(0, 5)}` : base ? 'na base (sem toque ainda)' : '—'}</dd>
+    ${v.motivo_indisponivel ? `<dt>Motivo</dt><dd>${esc(v.motivo_indisponivel)}</dd>` : ''}
+  </dl></div></div>`;
+  let botoes = '';
+  if (v.situacao === 'fora_de_servico') botoes = '<button class="cd-btn-principal verde" data-acao-vt="servico">Colocar em serviço</button>';
+  else if (v.situacao === 'disponivel') botoes = '<div class="cd-acoes-sec"><button class="botao secundario" data-acao-vt="indisponivel">Indisponível</button><button class="botao secundario" data-acao-vt="retirar">Tirar de serviço</button></div>';
+  else if (v.situacao === 'indisponivel') botoes = '<button class="cd-btn-principal verde" data-acao-vt="disponivel">Voltar a ficar disponível</button><button class="botao secundario bloco" data-acao-vt="retirar">Tirar de serviço</button>';
+  if (botoes) html += `<div class="cd-rodape">${botoes}</div>`;
+  conteudo.innerHTML = html;
+  ligarFechar();
+  $$('[data-oc]', conteudo).forEach((b) => { b.onclick = () => abrirOcorrencia(b.dataset.oc); });
+  $$('[data-acao-vt]', conteudo).forEach((b) => { b.onclick = () => acaoViatura(v, b.dataset.acaoVt); });
+}
+
+async function acaoViatura(v, acao) {
   try {
     if (acao === 'indisponivel') {
       const motivo = await dialogo({ titulo: `${v.prefixo} indisponível`, opcoes: MOTIVOS_INDISPONIVEL, campo: 'Observação (opcional)', confirmar: 'Marcar indisponível' });
       if (!motivo) return;
-      await rpc('definir_situacao_viatura', { p_viatura_id: id, p_situacao: 'indisponivel', p_motivo: motivo, p_client_id: novoClientId() });
+      await rpc('definir_situacao_viatura', { p_viatura_id: v.id, p_situacao: 'indisponivel', p_motivo: motivo, p_client_id: novoClientId() });
     } else if (acao === 'disponivel') {
-      await rpc('definir_situacao_viatura', { p_viatura_id: id, p_situacao: 'disponivel', p_motivo: null, p_client_id: novoClientId() });
+      await rpc('definir_situacao_viatura', { p_viatura_id: v.id, p_situacao: 'disponivel', p_motivo: null, p_client_id: novoClientId() });
     } else if (acao === 'servico') {
-      await rpc('colocar_em_servico', { p_viatura_id: id, p_client_id: novoClientId() });
+      await rpc('colocar_em_servico', { p_viatura_id: v.id, p_client_id: novoClientId() });
     } else if (acao === 'retirar') {
       if (!await dialogo({ titulo: `Tirar ${v.prefixo} de serviço?`, texto: 'O turno é encerrado e a viatura não pode ser despachada até voltar ao serviço.', confirmar: 'Tirar de serviço' })) return;
-      await rpc('retirar_de_servico', { p_viatura_id: id, p_motivo: null, p_client_id: novoClientId() });
+      await rpc('retirar_de_servico', { p_viatura_id: v.id, p_motivo: null, p_client_id: novoClientId() });
     }
     aviso(`${v.prefixo}: situação atualizada.`, 'ok');
     await recarregar();
   } catch (e) { avisoErro(e); }
 }
 
-// ------------------------------------------------------------------ mapa: desenho
-function posicaoViatura(v) {
-  if (!v) return null;
-  if (v.ultima_lat != null) return { lat: v.ultima_lat, lng: v.ultima_lng };
-  const b = porId(E.bases)[v.base_id];
-  return b && b.lat != null ? { lat: b.lat, lng: b.lng } : null;
+// ---------------------------------------------------------------- cadastro rápido de viatura (gestor)
+function abrirCadastroViatura() {
+  E.ctx = { tipo: 'cadastro' };
+  removerPonto();
+  mostrarPainel();
+  renderCadastroViatura();
+}
+function renderCadastroViatura() {
+  conteudo.innerHTML = `${cabeca('Gestão', 'Cadastrar viatura')}<div class="cd-corpo"><form id="form-vt" class="cd-sec">
+    <label class="cd-campo">Prefixo<input name="prefixo" required placeholder="USA-01, USB-03, ABTR-02"></label>
+    <label class="cd-campo">Tipo<select name="tipo">${Object.entries(TIPOS_VIATURA).map(([k, t]) => `<option value="${k}">${esc(t)}</option>`).join('')}</select></label>
+    <label class="cd-campo">Base<select name="base"><option value="">— sem base —</option>${E.bases.map((b) => `<option value="${b.id}">${esc(b.nome)}</option>`).join('')}</select></label>
+    <label class="cd-campo" style="display:flex;gap:8px;align-items:center;color:var(--texto)"><input type="checkbox" name="servico" checked style="width:auto;margin:0"> Já colocar em serviço</label>
+    <p class="suave" style="font-size:.82rem">A base mostra a viatura no mapa antes do primeiro toque com GPS. Bases e hospitais: <a href="/gestao#bases">Gestão</a>.</p>
+  </form></div><div class="cd-rodape"><button class="cd-btn-principal" form="form-vt" type="submit">Salvar viatura</button></div>`;
+  ligarFechar();
+  const f = $('#form-vt');
+  f.prefixo.focus();
+  f.onsubmit = async (ev) => {
+    ev.preventDefault();
+    try {
+      const id = await rpc('salvar_viatura', { p_id: null, p_prefixo: f.prefixo.value, p_tipo: f.tipo.value, p_base_id: f.base.value || null, p_ativa: true });
+      if (f.servico.checked) await rpc('colocar_em_servico', { p_viatura_id: id, p_client_id: novoClientId() });
+      aviso(`${f.prefixo.value.toUpperCase()} cadastrada${f.servico.checked ? ' e em serviço' : ''}.`, 'ok');
+      f.prefixo.value = '';
+      f.prefixo.focus();
+      await recarregar();
+    } catch (e) { avisoErro(e); }
+  };
 }
 
-function desenharLugares() {
-  camadaLugares.clearLayers();
-  for (const h of E.hospitais) if (h.lat != null) L.marker([h.lat, h.lng], { icon: iconeLugar('H', 'hospital') }).bindTooltip(h.nome).addTo(camadaLugares);
-  for (const b of E.bases) if (b.lat != null) L.marker([b.lat, b.lng], { icon: iconeLugar('B', 'base') }).bindTooltip(b.nome).addTo(camadaLugares);
-}
-
-function renderMapa() {
-  camadaViaturas.clearLayers();
-  camadaOcorrencias.clearLayers();
-  camadaLigacao.clearLayers();
-  const dSel = E.selecionada && despachoAtivoDe(E.selecionada);
-  for (const v of E.viaturas) {
-    if (v.situacao === 'fora_de_servico') continue;
-    const p = posicaoViatura(v);
-    if (!p) continue;
-    L.marker([p.lat, p.lng], { icon: iconeViatura(v.prefixo, v.situacao, dSel && dSel.viatura_id === v.id), zIndexOffset: 500 })
-      .bindTooltip(`${v.prefixo} — ${SITUACOES_VIATURA[v.situacao]?.rotulo}${v.ultima_posicao_em ? ' (último toque ' + hora(v.ultima_posicao_em) + ')' : ' (base)'}`)
-      .addTo(camadaViaturas);
-  }
-  for (const o of E.ocorrencias) {
-    if (!emAndamento(o.situacao) && o.id !== E.selecionada) continue;
-    L.marker([o.lat, o.lng], { icon: iconeOcorrencia(o.prioridade, o.numero.slice(-3), o.id === E.selecionada), zIndexOffset: 1000 })
-      .bindTooltip(`${o.numero} · ${nomeNatureza(o)}<br>${esc(o.endereco)}`)
-      .on('click', () => selecionar(o.id))
-      .addTo(camadaOcorrencias);
-  }
-  if (dSel) {
-    const oc = porId(E.ocorrencias)[E.selecionada];
-    const p = posicaoViatura(porId(E.viaturas)[dSel.viatura_id]);
-    if (oc && p) L.polyline([[p.lat, p.lng], [oc.lat, oc.lng]], { color: '#1565c0', dashArray: '6 8', weight: 3 }).addTo(camadaLigacao);
-    const qap = eventoAceite();
-    if (oc && qap && qap.lat != null) {
-      L.circleMarker([qap.lat, qap.lng], { radius: 7, color: '#fff', weight: 2, fillColor: '#2e7d32', fillOpacity: 1 })
-        .bindTooltip(`QAP ${hora(qap.em)}`, { permanent: true, direction: 'top', offset: [0, -6] }).addTo(camadaLigacao);
-    }
-    if (oc && oc.hospital_id && ['transportando', 'no_hospital'].includes(oc.situacao)) {
-      const h = porId(E.hospitais)[oc.hospital_id];
-      if (h && h.lat != null) L.polyline([[oc.lat, oc.lng], [h.lat, h.lng]], { color: '#00838f', dashArray: '4 6', weight: 3 }).addTo(camadaLigacao);
-    }
-  }
-}
-
-function renderizar() {
+// ---------------------------------------------------------------- abrir contextos
+function abrirOcorrencia(id) {
+  if (E.ctx?.tipo !== 'oc' || E.ctx.id !== id) { E.escolha = undefined; E.eventos = []; }
+  removerPonto();
+  E.ctx = { tipo: 'oc', id };
+  mostrarPainel();
+  renderOcorrencia();
   renderLista();
   renderMapa();
-  if (E.modo === 'detalhe') renderDetalhe();
+  const o = porId(E.ocorrencias)[id];
+  if (o) setTimeout(() => centralizar(o.lat, o.lng, Math.max(mapa.getZoom(), 15)), 60);
+  carregarEventos().then(() => { if (E.ctx?.tipo === 'oc' && E.ctx.id === id) renderContexto(); });
 }
 
-// ------------------------------------------------------------------ busca de endereço
-const campoBusca = $('#busca');
-const caixaSugestoes = $('#sugestoes');
-let tempoBusca = null;
-let resultadosBusca = [];
-let ativoBusca = -1;
+function abrirViatura(id) {
+  removerPonto();
+  E.ctx = { tipo: 'vt', id };
+  mostrarPainel();
+  renderViatura();
+  renderLista();
+  renderMapa();
+  const p = posicaoViatura(porId(E.viaturas)[id]);
+  if (p) setTimeout(() => centralizar(p.lat, p.lng, Math.max(mapa.getZoom(), 14)), 60);
+}
 
-campoBusca.addEventListener('input', () => {
-  clearTimeout(tempoBusca);
-  const q = campoBusca.value.trim();
-  if (q.length < 3) { fecharSugestoes(); return; }
-  tempoBusca = setTimeout(() => buscarEndereco(q), 550);
-});
-campoBusca.addEventListener('keydown', (ev) => {
-  if (ev.key === 'Enter' && (caixaSugestoes.classList.contains('oculto') || ativoBusca < 0)) {
-    ev.preventDefault();
-    clearTimeout(tempoBusca);
-    if (campoBusca.value.trim().length >= 3) buscarEndereco(campoBusca.value.trim());
-    return;
+// ===================================================================== local do novo atendimento (gota)
+function removerPonto() {
+  if (marcadorNovo) { mapa.removeLayer(marcadorNovo); marcadorNovo = null; }
+  E.ponto = null;
+}
+
+function abrirNovo(ponto) {
+  const continuando = E.ctx?.tipo === 'novo';
+  E.ponto = ponto;
+  E.escolha = undefined;
+  if (!continuando || !E.inicioAtendimento) E.inicioAtendimento = new Date().toISOString();
+  E.clientIdForm = novoClientId();
+  E.ctx = { tipo: 'novo' };
+  if (!marcadorNovo) {
+    marcadorNovo = L.marker([ponto.lat, ponto.lng], { icon: iconeNovoPonto(), draggable: true, zIndexOffset: 3000 }).addTo(mapa);
+    marcadorNovo.bindTooltip('Arraste para o ponto exato', { direction: 'top', offset: [0, -42] });
+    marcadorNovo.on('dragend', async () => {
+      const ll = marcadorNovo.getLatLng();
+      Object.assign(E.ponto, { lat: ll.lat, lng: ll.lng, precisao: 'manual', perto: null });
+      const c = $('#end-coord'); if (c) c.textContent = `${ll.lat.toFixed(6)}, ${ll.lng.toFixed(6)}`;
+      const pr = $('#precisao'); if (pr) pr.innerHTML = htmlPrecisao();
+      calcularEtas(E.ponto);
+      desenharOpcoes(); atualizarBotaoPrincipal();
+      renderMapa();
+      const perto = await enderecoDe(ll.lat, ll.lng);
+      if (perto && E.ponto && E.ponto.lat === ll.lat) {
+        E.ponto.perto = partesEndereco(perto).p;
+        if (!E.ponto.endereco) {
+          E.ponto.endereco = perto;
+          const desc = $('#form-novo')?.descricao?.value || '';
+          renderNovo();
+          if (desc) $('#form-novo').descricao.value = desc;
+          return;
+        }
+        const pr2 = $('#precisao'); if (pr2) pr2.innerHTML = htmlPrecisao();
+      }
+    });
+  } else {
+    marcadorNovo.setLatLng([ponto.lat, ponto.lng]);
   }
-  if (caixaSugestoes.classList.contains('oculto')) return;
-  if (ev.key === 'ArrowDown') { ativoBusca = Math.min(ativoBusca + 1, resultadosBusca.length - 1); marcarAtivo(); ev.preventDefault(); }
-  if (ev.key === 'ArrowUp') { ativoBusca = Math.max(ativoBusca - 1, 0); marcarAtivo(); ev.preventDefault(); }
-  if (ev.key === 'Enter' && ativoBusca >= 0) { escolherResultado(ativoBusca); ev.preventDefault(); }
-  if (ev.key === 'Escape') fecharSugestoes();
-});
-document.addEventListener('click', (ev) => { if (!ev.target.closest('.busca')) fecharSugestoes(); });
+  mostrarPainel();
+  renderNovo();
+  renderLista();
+  renderMapa();
+  setTimeout(() => centralizar(ponto.lat, ponto.lng, Math.max(mapa.getZoom(), 17)), 60);
+}
 
-async function buscarEndereco(q) {
-  caixaSugestoes.innerHTML = '<button disabled>Buscando…</button>';
-  caixaSugestoes.classList.remove('oculto');
-  try {
-    const r = await fetch('/api/geocodificar?q=' + encodeURIComponent(q));
-    const d = await r.json();
-    if (!r.ok) throw new Error(d.erro);
-    if (campoBusca.value.trim() !== q) return;
-    resultadosBusca = d.resultados || [];
-    ativoBusca = resultadosBusca.length ? 0 : -1;
-    const selo = (x) => (x.tipo === 'cep' ? '<span class="selo selo-cep">CEP</span>'
-      : x.tipo === 'coordenada' ? '<span class="selo selo-ok">coordenada</span>'
-        : x.aproximado ? '<span class="selo selo-aprox" title="O número não existe no mapa: a gota fica na rua e você ajusta">nº aproximado</span>'
-          : x.exato ? '<span class="selo selo-ok">nº exato</span>' : '');
-    caixaSugestoes.innerHTML = resultadosBusca.length
-      ? resultadosBusca.map((x, i) => `<button data-i="${i}" role="option"><span class="linha-principal">${esc(x.principal || x.rotulo)}</span>${selo(x)}
-          ${x.secundario ? `<span class="linha-sec">${esc(x.secundario)}</span>` : ''}</button>`).join('')
-        + (config.buscaProvedor === 'osm'
-          ? '<div class="dica-busca">Busca gratuita (OpenStreetMap): o número da casa pode ser <b>aproximado</b>. Confira no Google Maps e, se precisar, cole a coordenada do Google aqui (ex.: -25.4305, -49.2699).</div>'
-          : '<div class="dica-busca">Digite com número, o CEP ou a coordenada.</div>')
-      : '<button disabled>Nada encontrado. Confira o nome da rua, tente o CEP, ou clique com o botão direito no mapa para marcar o ponto.</button>';
-    $$('[data-i]', caixaSugestoes).forEach((b) => { b.onclick = () => escolherResultado(Number(b.dataset.i)); });
-    marcarAtivo();
-  } catch (e) {
-    caixaSugestoes.innerHTML = `<button disabled>${esc(e.message || 'Falha na busca')}</button>`;
+async function marcarPonto(lat, lng) {
+  abrirNovo({ lat, lng, endereco: '', precisao: 'manual' });
+  const end = await enderecoDe(lat, lng);
+  if (end && E.ctx?.tipo === 'novo' && E.ponto && !E.ponto.editado && E.ponto.lat === lat) {
+    E.ponto.endereco = end;
+    const desc = $('#form-novo')?.descricao?.value || '';
+    renderNovo();
+    if (desc) $('#form-novo').descricao.value = desc;
   }
-}
-
-function marcarAtivo() {
-  $$('[data-i]', caixaSugestoes).forEach((b, i) => b.classList.toggle('ativo', i === ativoBusca));
-}
-
-function fecharSugestoes() {
-  caixaSugestoes.classList.add('oculto');
-  ativoBusca = -1;
-}
-
-async function escolherResultado(i) {
-  let r = resultadosBusca[i];
-  if (!r) return;
-  fecharSugestoes();
-  if (r.place_id && r.lat == null) {
-    // Sugestão do Google: busca a coordenada exata do lugar escolhido
-    try {
-      const resp = await fetch('/api/geocodificar?place_id=' + encodeURIComponent(r.place_id));
-      const d = await resp.json();
-      if (!resp.ok || !d.resultados?.[0]) throw new Error(d.erro || 'Endereço sem coordenada');
-      r = { ...d.resultados[0], rotulo: d.resultados[0].rotulo || r.rotulo };
-    } catch (e) { aviso('Não foi possível localizar esse endereço: ' + e.message, 'erro'); return; }
-  }
-  definirVista('mapa');
-  definirNovoPonto(r.lat, r.lng, r.rotulo, { exato: Boolean(r.exato), aproximado: Boolean(r.aproximado) });
-  if (r.aproximado) aviso('Esse número não está no mapa: a gota foi colocada na rua. Arraste a gota até o ponto exato.', 'alerta', 9000);
-  else if (r.tipo === 'cep') aviso('Local do CEP marcado. Complete o número no campo Endereço e ajuste a gota se precisar.', 'info', 8000);
 }
 
 async function enderecoDe(lat, lng) {
@@ -507,601 +993,149 @@ async function enderecoDe(lat, lng) {
   } catch { return null; }
 }
 
-// ------------------------------------------------------------------ nova ocorrência
-function popupNovoPonto() {
-  const end = E.novoPonto?.endereco;
-  return `<div style="min-width:240px;max-width:280px">
-    <div style="font-weight:700;line-height:1.3">${esc(enderecoCurto(end) || 'Local marcado')}</div>
-    ${end && end.includes(' — ') ? `<div class="suave" style="font-size:.8rem">${esc(end.split(' — ').slice(1).join(' — '))}</div>` : ''}
-    ${E.novoPonto?.aproximado ? '<div class="aviso-precisao" style="margin:.5rem 0 0">Número aproximado: arraste a gota até o ponto exato.</div>' : ''}
-    <div style="display:flex;gap:.4rem;margin-top:.7rem">
-      <button class="botao pequeno" data-popup="rapida" style="flex:1">＋ Criar ocorrência aqui</button>
-    </div>
-    <div style="margin-top:.45rem;font-size:.78rem"><a href="${linkConferir()}" target="_blank" rel="noopener">Conferir no Google Maps</a> · arraste a gota para corrigir</div>
-  </div>`;
+// Marcar clicando no mapa
+$('#btn-marcar').onclick = () => (E.marcando ? pararMarcacao() : iniciarMarcacao());
+$('#cancelar-marcar').onclick = pararMarcacao;
+function iniciarMarcacao() {
+  E.marcando = true;
+  document.body.classList.add('marcando');
+  $('#btn-marcar').classList.add('ativo');
+  $('#dica-marcar').classList.remove('oculto');
+  if (ehCelular()) definirNav('mapa');
+}
+function pararMarcacao() {
+  E.marcando = false;
+  document.body.classList.remove('marcando');
+  $('#btn-marcar').classList.remove('ativo');
+  $('#dica-marcar').classList.add('oculto');
 }
 
-// Abre o mesmo endereço no Google Maps, para o atendente comparar com a gota
-function linkConferir() {
-  const f = $('#form-ocorrencia');
-  const texto = (f?.endereco?.value || E.novoPonto?.endereco || '').split(' — ').slice(0, 2).join(', ');
-  return texto ? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(texto)}`
-    : `https://www.google.com/maps/search/?api=1&query=${E.novoPonto?.lat},${E.novoPonto?.lng}`;
-}
+// ===================================================================== busca de endereço
+const campo = $('#busca');
+const caixaSug = $('#sugestoes');
+let tempoBusca = null;
+let resultados = [];
+let ativo = -1;
 
-// Botões do balão da gota (delegação: o conteúdo do balão é redesenhado quando o endereço chega)
-document.addEventListener('click', (ev) => {
-  const b = ev.target.closest('[data-popup]');
-  if (!b) return;
-  mapa.closePopup();
-  if (b.dataset.popup === 'rapida') abrirFormularioRapido();
-  else { E.atendimentoIniciadoEm = E.atendimentoIniciadoEm || new Date().toISOString(); abrirFormulario(); }
+campo.addEventListener('focus', () => { if (!E.sessaoBusca) E.sessaoBusca = novoClientId().replace(/[^A-Za-z0-9_-]/g, '').slice(0, 32); });
+campo.addEventListener('input', () => {
+  clearTimeout(tempoBusca);
+  const q = campo.value.trim();
+  if (q.length < 3) { fecharSug(); return; }
+  // link colado ou coordenada: busca na hora; texto: espera a pessoa parar de digitar
+  tempoBusca = setTimeout(() => buscar(q), /^https?:|^-?\d{1,2}[.,]\d/.test(q) ? 50 : 450);
 });
+campo.addEventListener('keydown', (ev) => {
+  const aberta = !caixaSug.classList.contains('oculto');
+  if (ev.key === 'ArrowDown' && aberta) { ativo = Math.min(ativo + 1, resultados.length - 1); marcarAtivo(); ev.preventDefault(); } else if (ev.key === 'ArrowUp' && aberta) { ativo = Math.max(ativo - 1, 0); marcarAtivo(); ev.preventDefault(); } else if (ev.key === 'Enter') {
+    ev.preventDefault();
+    if (aberta && ativo >= 0 && resultados[ativo]) escolher(ativo);
+    else if (campo.value.trim().length >= 3) { clearTimeout(tempoBusca); buscar(campo.value.trim()); }
+  } else if (ev.key === 'Escape') { fecharSug(); campo.blur(); }
+});
+document.addEventListener('click', (ev) => { if (!ev.target.closest('.cd-busca')) fecharSug(); });
 
-const emFormulario = () => E.modo === 'nova' || E.modo === 'rapida';
-
-function definirNovoPonto(lat, lng, endereco, precisao = {}) {
-  E.novoPonto = { lat, lng, endereco, exato: Boolean(precisao.exato), aproximado: Boolean(precisao.aproximado) };
-  if (!marcadorNovo) {
-    marcadorNovo = L.marker([lat, lng], { icon: iconeNovoPonto(), draggable: true, zIndexOffset: 2000 }).addTo(mapa);
-    marcadorNovo.bindPopup(popupNovoPonto(), { offset: [0, -40], autoPan: true });
-    marcadorNovo.on('dragend', async () => {
-      const p = marcadorNovo.getLatLng();
-      E.novoPonto = { ...E.novoPonto, lat: p.lat, lng: p.lng, aproximado: false, ajustado: true };
-      const avisoP = $('#form-ocorrencia .aviso-precisao');
-      if (avisoP) { avisoP.className = 'aviso-precisao ok'; avisoP.textContent = '✓ Ponto ajustado à mão.'; }
-      atualizarCamposPonto();
-      if (!emFormulario()) marcadorNovo.openPopup();
-      const end = await enderecoDe(p.lat, p.lng);
-      if (end && E.novoPonto) { E.novoPonto.endereco = end; atualizarCamposPonto(true); }
-    });
-  } else {
-    marcadorNovo.setLatLng([lat, lng]);
-  }
-  marcadorNovo.setPopupContent(popupNovoPonto());
-  centralizarVisivel(lat, lng, Math.max(mapa.getZoom(), 17));
-  if (emFormulario()) atualizarCamposPonto(Boolean(endereco));
-  else setTimeout(() => marcadorNovo && marcadorNovo.openPopup(), 350);
-  if (!endereco) {
-    enderecoDe(lat, lng).then((end) => { if (end && E.novoPonto) { E.novoPonto.endereco = end; atualizarCamposPonto(true); } });
-  }
-}
-
-function atualizarCamposPonto(trocarEndereco = false) {
-  if (marcadorNovo) marcadorNovo.setPopupContent(popupNovoPonto());
-  const f = $('#form-ocorrencia');
-  if (!f || !E.novoPonto) return;
-  f.querySelector('[data-coord]').textContent = `${E.novoPonto.lat.toFixed(6)}, ${E.novoPonto.lng.toFixed(6)}`;
-  if (trocarEndereco && E.novoPonto.endereco && !f.endereco.dataset.editado) f.endereco.value = E.novoPonto.endereco;
-  if (E.modo === 'rapida') desenharEscolhaViatura();
-}
-
-function removerNovoPonto() {
-  if (marcadorNovo) { mapa.removeLayer(marcadorNovo); marcadorNovo = null; }
-  E.novoPonto = null;
-}
-
-function abrirPainel(titulo, html) {
-  if (ehCelular() && telaCentral.dataset.vista !== 'mapa') definirVista('mapa');
-  $('#painel-titulo').textContent = titulo;
-  $('#painel-conteudo').innerHTML = html;
-  $('#painel').classList.remove('oculto');
-  $('.central-corpo').classList.add('com-painel');
-  document.body.classList.add('painel-aberto');
-}
-
-// Centraliza um ponto na parte do mapa que o painel não cobre (lado esquerdo no computador, metade de cima no celular)
-function centralizarVisivel(lat, lng, zoom) {
-  const z = zoom ?? mapa.getZoom();
-  mapa.invalidateSize();
-  const tam = mapa.getSize();
-  const painel = $('#painel');
-  let dx = 0;
-  let dy = 0;
-  if (!painel.classList.contains('oculto')) {
-    if (ehCelular()) dy = Math.min(painel.offsetHeight, tam.y * 0.7) / 2;
-    else dx = Math.min(painel.offsetWidth, tam.x * 0.6) / 2;
-  }
-  const centro = mapa.unproject(mapa.project([lat, lng], z).add([dx, dy]), z);
-  mapa.setView(centro, z, { animate: true });
-}
-
-function fecharPainel() {
-  $('#painel').classList.add('oculto');
-  $('#painel').classList.remove('expandido');
-  $('.central-corpo').classList.remove('com-painel');
-  document.body.classList.remove('painel-aberto', 'painel-expandido');
-  if (emFormulario()) { removerNovoPonto(); E.atendimentoIniciadoEm = null; }
-  E.modo = null;
-  E.selecionada = null;
-  renderizar();
-}
-$('#painel-fechar').onclick = fecharPainel;
-
-const htmlCoord = () => (E.novoPonto ? `${E.novoPonto.lat.toFixed(6)}, ${E.novoPonto.lng.toFixed(6)}` : 'busque o endereço no topo ou clique com o botão direito no mapa');
-const htmlPrioridades = () => `<div class="prioridades">
-  ${Object.entries(PRIORIDADES).map(([k, p]) => `<label class="p-${k}"><input type="radio" name="prioridade" value="${k}" ${k === 'amarelo' ? 'checked' : ''}><span>${p.rotulo}</span></label>`).join('')}
-</div>`;
-const opcoesNatureza = () => E.naturezas.map((n) => `<option value="${n.id}" data-prioridade="${n.prioridade_padrao}">${esc(n.nome)}</option>`).join('');
-
-function ligarNatureza(f) {
-  f.natureza.onchange = () => {
-    const p = f.natureza.selectedOptions[0]?.dataset.prioridade;
-    if (p) f.querySelector(`[name=prioridade][value=${p}]`).checked = true;
-  };
-}
-
-// Aviso de precisão do ponto (número exato x aproximado) e link "Conferir no Google Maps"
-function htmlAvisoPrecisao() {
-  if (!E.novoPonto) return '';
-  if (E.novoPonto.exato) return '<div class="aviso-precisao ok">✓ Número da casa encontrado no mapa.</div>';
-  if (E.novoPonto.aproximado) return '<div class="aviso-precisao">O número digitado não está no mapa: a gota está na rua. Arraste a gota até o ponto exato ou confira no Google Maps.</div>';
+const ICONE_RES = { cep: '✉️', coordenada: '🎯', link: '🔗', sugestao: '📍' };
+function seloRes(x) {
+  if (x.tipo === 'cep') return '<span class="selo selo-cep">CEP</span>';
+  if (x.tipo === 'link') return '<span class="selo selo-ok">Google Maps</span>';
+  if (x.tipo === 'coordenada') return '<span class="selo selo-ok">coordenada</span>';
+  if (x.aproximado) return '<span class="selo selo-aprox">nº aproximado</span>';
+  if (x.exato) return '<span class="selo selo-ok">nº exato</span>';
   return '';
 }
-function ligarConferir(f) {
-  const a = f.querySelector('[data-conferir]');
-  if (!a) return;
-  const atualizar = () => { a.href = linkConferir(); };
-  atualizar();
-  a.addEventListener('mouseenter', atualizar);
-  a.addEventListener('focus', atualizar);
-  a.addEventListener('click', atualizar);
-}
 
-// ---------- ocorrência rápida: o básico e já despacha
-function abrirFormularioRapido() {
-  E.modo = 'rapida';
-  E.selecionada = null;
-  E.atendimentoIniciadoEm = E.atendimentoIniciadoEm || new Date().toISOString();
-  E.clientIdForm = novoClientId();
-  abrirPainel('Nova ocorrência', `
-    <form id="form-ocorrencia" autocomplete="off">
-      ${htmlAvisoPrecisao()}
-      <label>Endereço<textarea name="endereco" rows="2" required placeholder="Busque no topo ou clique com o botão direito no mapa">${esc(E.novoPonto?.endereco || '')}</textarea></label>
-      <div class="ponto-info">📍 <span data-coord>${htmlCoord()}</span> <a class="botao secundario" data-conferir href="#" target="_blank" rel="noopener">Conferir no Google Maps</a></div>
-      <label>O que aconteceu<textarea name="descricao" rows="2" required placeholder="ex.: queda de moto, vítima consciente"></textarea></label>
-      <div class="linha">
-        <label>Natureza <small>(opcional)</small><select name="natureza"><option value="">— não informar —</option>${opcoesNatureza()}</select></label>
-        <label>Telefone <small>(opcional)</small><input name="telefone" type="tel" inputmode="tel"></label>
-      </div>
-      <div class="rotulo-campo">Prioridade</div>
-      ${htmlPrioridades()}
-      <div class="rotulo-campo">Despachar para</div>
-      <div id="escolha-viatura" class="escolha-viatura"></div>
-      <button class="botao bloco" type="submit" id="btn-criar-rapida" style="padding:.7rem">Criar e despachar</button>
-      <p style="text-align:center;margin:.7rem 0 0"><a href="#" data-completo style="font-size:.85rem">Abrir formulário completo (solicitante, referência, vítimas)</a></p>
-    </form>`);
-  const f = $('#form-ocorrencia');
-  ligarNatureza(f);
-  f.endereco.addEventListener('input', () => { f.endereco.dataset.editado = '1'; });
-  f.onsubmit = criarOcorrenciaRapida;
-  f.querySelector('[data-completo]').onclick = (ev) => { ev.preventDefault(); abrirFormulario(); };
-  ligarConferir(f);
-  desenharEscolhaViatura();
-  if (E.novoPonto) setTimeout(() => centralizarVisivel(E.novoPonto.lat, E.novoPonto.lng), 80);
-  setTimeout(() => (E.novoPonto ? f.descricao : campoBusca).focus(), 50);
-  renderMapa();
-}
-
-function desenharEscolhaViatura() {
-  const caixa = $('#escolha-viatura');
-  if (!caixa) return;
-  const marcada = caixa.querySelector('[name=viatura]:checked')?.value;
-  const ponto = E.novoPonto ? { lat: E.novoPonto.lat, lng: E.novoPonto.lng } : null;
-  const disponiveis = sugerirViaturas(E.viaturas, ponto, E.bases);
-  const fora = E.viaturas.filter((v) => v.situacao === 'fora_de_servico');
-  const linha = (valor, titulo, sub, extra = '') => `<label>
-    <input type="radio" name="viatura" value="${valor}" ${extra}><span><b>${titulo}</b>${sub ? `<br><small class="suave">${sub}</small>` : ''}</span></label>`;
-  let html = disponiveis.map((v) => linha(v.id, esc(v.prefixo) + ` <small>${esc(v.tipo)}</small>`,
-    `${ponto ? formatarDistancia(v.distancia_km) + (v.origem?.fonte === 'base' ? ' (da base)' : '') : 'disponível'}${semGuarnicaoNoApp(v) ? ' · ⚠ ninguém da guarnição no app (avise por rádio)' : ''}`)).join('');
-  if (fora.length) {
-    html += `<div class="suave" style="font-size:.8rem;margin-top:.5rem">Fora de serviço (coloca em serviço e despacha):</div>`
-      + fora.map((v) => linha(v.id, esc(v.prefixo) + ` <small>${esc(v.tipo)}</small>`, 'fora de serviço', 'data-fora="1"')).join('');
-  }
-  html += linha('', 'Só criar — despachar depois', '');
-  if (!E.viaturas.length) html = '<p class="suave" style="margin:.3rem 0">Nenhuma viatura cadastrada. ' + (perfil.papel === 'gestor' ? 'Cadastre na aba <b>Viaturas</b> da lateral.' : 'Peça ao gestor.') + '</p>' + linha('', 'Só criar', '', 'checked');
-  caixa.innerHTML = html;
-  const alvo = (marcada !== undefined && caixa.querySelector(`[name=viatura][value="${marcada}"]`)) || caixa.querySelector('[name=viatura]');
-  if (alvo) alvo.checked = true;
-  const atualizarBotao = () => {
-    const b = $('#btn-criar-rapida');
-    if (b) b.textContent = caixa.querySelector('[name=viatura]:checked')?.value ? 'Criar e despachar' : 'Criar ocorrência';
-  };
-  caixa.onchange = atualizarBotao;
-  atualizarBotao();
-}
-
-async function criarOcorrenciaRapida(ev) {
-  ev.preventDefault();
-  const f = ev.target;
-  if (!E.novoPonto) { aviso('Marque o local: busque o endereço no topo ou clique com o botão direito no mapa.', 'alerta'); campoBusca.focus(); return; }
-  const escolha = f.querySelector('[name=viatura]:checked');
-  const viaturaId = escolha?.value || null;
-  const botao = f.querySelector('button[type=submit]');
-  botao.disabled = true;
-  let criada = null;
+async function buscar(q) {
+  caixaSug.innerHTML = '<button class="cd-sug" disabled><span class="ico">⏳</span><span class="txt">Buscando…</span></button>';
+  caixaSug.classList.remove('oculto');
   try {
-    criada = await rpc('criar_ocorrencia', {
-      p_endereco: f.endereco.value.trim(),
-      p_lat: E.novoPonto.lat,
-      p_lng: E.novoPonto.lng,
-      p_natureza_id: f.natureza.value || null,
-      p_prioridade: f.prioridade.value,
-      p_n_vitimas: 1,
-      p_descricao: f.descricao.value,
-      p_solicitante_telefone: f.telefone.value,
-      p_atendimento_iniciado_em: E.atendimentoIniciadoEm,
-      p_client_id: E.clientIdForm,
-    });
-    if (viaturaId) {
-      if (escolha.dataset.fora) await rpc('colocar_em_servico', { p_viatura_id: viaturaId, p_client_id: novoClientId() });
-      await rpc('despachar', { p_ocorrencia_id: criada.ocorrencia_id, p_viatura_id: viaturaId, p_client_id: novoClientId() });
-      aviso(`Ocorrência ${criada.numero} criada e despachada para ${porId(E.viaturas)[viaturaId]?.prefixo}. Aguardando aceite.`, 'ok', 7000);
-    } else {
-      aviso(`Ocorrência ${criada.numero} criada. Despache pela fila.`, 'ok');
-    }
+    const r = await fetch(`/api/geocodificar?q=${encodeURIComponent(q)}${E.sessaoBusca ? `&sessao=${E.sessaoBusca}` : ''}`);
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.erro);
+    if (campo.value.trim() !== q) return;
+    resultados = d.resultados || [];
+    ativo = resultados.length ? 0 : -1;
+    const rodape = config.buscaProvedor === 'osm'
+      ? '<div class="cd-sug-rodape">Número não aparece ou está aproximado? Abra o endereço no <b>Google Maps</b>, toque em <b>Compartilhar → Copiar link</b> e cole aqui: o app marca o ponto exato.</div>'
+      : '<div class="cd-sug-rodape">Também aceita CEP, coordenada (-25.43, -49.27) ou link do Google Maps.</div>';
+    caixaSug.innerHTML = (resultados.length
+      ? resultados.map((x, i) => `<button class="cd-sug" data-i="${i}" role="option"><span class="ico">${ICONE_RES[x.tipo] || '📍'}</span>
+          <span class="txt"><span class="p">${esc(x.principal || x.rotulo)}${seloRes(x)}</span>${x.secundario ? `<span class="s">${esc(x.secundario)}</span>` : ''}</span></button>`).join('')
+      : '<button class="cd-sug" disabled><span class="ico">🔍</span><span class="txt"><span class="p">Nada encontrado</span><span class="s">Confira o nome da rua, tente o CEP, cole o link do Google Maps ou use “Marcar no mapa”.</span></span></button>')
+      + rodape;
+    $$('[data-i]', caixaSug).forEach((b) => { b.onclick = () => escolher(Number(b.dataset.i)); });
+    marcarAtivo();
   } catch (e) {
-    avisoErro(e);
-    if (criada) aviso(`A ocorrência ${criada.numero} foi criada, mas o despacho falhou. Despache pela fila.`, 'alerta', 9000);
-  } finally {
-    botao.disabled = false;
-  }
-  if (criada) {
-    removerNovoPonto();
-    E.atendimentoIniciadoEm = null;
-    campoBusca.value = '';
-    await recarregar();
-    selecionar(criada.ocorrencia_id);
+    caixaSug.innerHTML = `<button class="cd-sug" disabled><span class="ico">⚠️</span><span class="txt">${esc(e.message || 'Falha na busca')}</span></button>`;
   }
 }
+function marcarAtivo() { $$('[data-i]', caixaSug).forEach((b, i) => b.classList.toggle('ativo', i === ativo)); }
+function fecharSug() { caixaSug.classList.add('oculto'); ativo = -1; }
 
-// ---------- ocorrência completa
-function abrirFormulario() {
-  E.modo = 'nova';
-  E.selecionada = null;
-  E.atendimentoIniciadoEm = E.atendimentoIniciadoEm || new Date().toISOString();
-  E.clientIdForm = novoClientId();
-  abrirPainel('Nova ocorrência — completa', `
-    <form id="form-ocorrencia" autocomplete="off">
-      ${htmlAvisoPrecisao()}
-      <div class="linha">
-        <label>Telefone do solicitante<input name="telefone" type="tel" inputmode="tel"></label>
-        <label>Nome do solicitante<input name="nome"></label>
-      </div>
-      <label>Endereço<textarea name="endereco" rows="2" required placeholder="Busque no topo ou clique com o botão direito no mapa">${esc(E.novoPonto?.endereco || '')}</textarea></label>
-      <div class="ponto-info">📍 <span data-coord>${htmlCoord()}</span> <a class="botao secundario" data-conferir href="#" target="_blank" rel="noopener">Conferir no Google Maps</a></div>
-      <label>Ponto de referência<input name="referencia"></label>
-      <label>Natureza<select name="natureza" required><option value="">Escolha…</option>${opcoesNatureza()}</select></label>
-      <div class="rotulo-campo">Prioridade</div>
-      ${htmlPrioridades()}
-      <div class="linha">
-        <label>Nº de vítimas<input name="vitimas" type="number" min="0" value="1"></label>
-        <span></span>
-      </div>
-      <label>Observações / relato<textarea name="descricao" rows="3"></textarea></label>
-      <button class="botao bloco" type="submit" style="padding:.7rem">Criar ocorrência</button>
-      <p class="suave" style="font-size:.8rem;text-align:center">Atendimento iniciado às ${hora(E.atendimentoIniciadoEm)}. Depois de criar, escolha a viatura no painel.
-        <br><a href="#" data-rapida>Voltar ao formulário rápido</a></p>
-    </form>`);
-  const f = $('#form-ocorrencia');
-  ligarNatureza(f);
-  f.endereco.addEventListener('input', () => { f.endereco.dataset.editado = '1'; });
-  f.onsubmit = criarOcorrencia;
-  f.querySelector('[data-rapida]').onclick = (ev) => { ev.preventDefault(); abrirFormularioRapido(); };
-  ligarConferir(f);
-  if (E.novoPonto) setTimeout(() => centralizarVisivel(E.novoPonto.lat, E.novoPonto.lng), 80);
-  setTimeout(() => (E.novoPonto ? f.telefone : campoBusca).focus(), 50);
-  renderMapa();
-}
-
-async function criarOcorrencia(ev) {
-  ev.preventDefault();
-  const f = ev.target;
-  if (!E.novoPonto) { aviso('Marque o local: busque o endereço no topo ou clique com o botão direito no mapa.', 'alerta'); campoBusca.focus(); return; }
-  const botao = f.querySelector('button[type=submit]');
-  botao.disabled = true;
-  try {
-    const r = await rpc('criar_ocorrencia', {
-      p_endereco: f.endereco.value.trim(),
-      p_lat: E.novoPonto.lat,
-      p_lng: E.novoPonto.lng,
-      p_natureza_id: f.natureza.value,
-      p_prioridade: f.prioridade.value,
-      p_n_vitimas: Number(f.vitimas.value || 0),
-      p_descricao: f.descricao.value,
-      p_solicitante_nome: f.nome.value,
-      p_solicitante_telefone: f.telefone.value,
-      p_referencia: f.referencia.value,
-      p_atendimento_iniciado_em: E.atendimentoIniciadoEm,
-      p_client_id: E.clientIdForm, // o mesmo id em caso de clique duplo/reenvio: não duplica
-    });
-    aviso(`Ocorrência ${r.numero} criada.`, 'ok');
-    removerNovoPonto();
-    E.atendimentoIniciadoEm = null;
-    campoBusca.value = '';
-    await recarregar();
-    selecionar(r.ocorrencia_id);
-  } catch (e) {
-    avisoErro(e);
-  } finally {
-    botao.disabled = false;
+async function escolher(i) {
+  let r = resultados[i];
+  if (!r) return;
+  fecharSug();
+  if (r.place_id && r.lat == null) {
+    try {
+      const resp = await fetch(`/api/geocodificar?place_id=${encodeURIComponent(r.place_id)}${E.sessaoBusca ? `&sessao=${E.sessaoBusca}` : ''}`);
+      const d = await resp.json();
+      if (!resp.ok || !d.resultados?.[0]) throw new Error(d.erro || 'endereço sem coordenada');
+      r = d.resultados[0];
+    } catch (e) { aviso('Não foi possível localizar esse endereço: ' + e.message, 'erro'); return; }
   }
+  E.sessaoBusca = null; // a sessão do Google termina ao escolher
+  const precisao = r.tipo === 'link' ? 'link' : r.exato ? 'exato' : r.aproximado ? 'aprox' : r.tipo === 'coordenada' ? 'manual' : 'aprox';
+  abrirNovo({ lat: r.lat, lng: r.lng, endereco: r.rotulo || r.principal, precisao });
+  if (r.tipo === 'cep') aviso('Local do CEP marcado. Inclua o número em “Editar endereço” e ajuste a gota.', 'info', 8000);
 }
 
-$('#btn-rapida').onclick = () => { E.atendimentoIniciadoEm = new Date().toISOString(); abrirFormularioRapido(); };
+// ===================================================================== celular: navegação de baixo
+function definirNav(qual) {
+  document.body.dataset.nav = qual;
+  $$('.cd-nav button').forEach((b) => b.classList.toggle('ativo', b.dataset.nav === qual));
+  if (qual !== 'mapa') { E.lista = qual; $$('.cd-segmento button').forEach((b) => b.classList.toggle('ativo', b.dataset.lista === qual)); renderLista(); }
+  setTimeout(() => mapa.invalidateSize(), 60);
+}
+$$('.cd-nav button').forEach((b) => { b.onclick = () => definirNav(b.dataset.nav); });
+document.body.dataset.nav = 'mapa';
+
+// ===================================================================== atalhos de teclado
 document.addEventListener('keydown', (ev) => {
-  if (ev.key === 'F2') { ev.preventDefault(); E.atendimentoIniciadoEm = new Date().toISOString(); abrirFormulario(); }
-  if (ev.key === 'F4') { ev.preventDefault(); $('#btn-rapida').click(); }
+  const digitando = ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName);
+  if (ev.key === '/' && !digitando) { ev.preventDefault(); campo.focus(); campo.select(); }
+  if (ev.key === 'Escape' && !digitando && !document.querySelector('dialog[open]')) {
+    if (E.marcando) pararMarcacao(); else if (E.ctx) fecharContexto();
+  }
 });
 
-// ------------------------------------------------------------------ detalhe e despacho
-async function selecionar(id) {
-  if (emFormulario()) removerNovoPonto();
-  E.modo = 'detalhe';
-  E.selecionada = id;
-  E.eventos = [];
-  renderizar();
-  await carregarEventos();
-  const oc = porId(E.ocorrencias)[id];
-  if (oc) setTimeout(() => centralizarVisivel(oc.lat, oc.lng, Math.max(mapa.getZoom(), 14)), 80);
-  renderDetalhe();
-}
-
-function renderDetalhe() {
-  const oc = porId(E.ocorrencias)[E.selecionada];
-  if (!oc) { fecharPainel(); return; }
-  const d = despachoAtivoDe(oc.id);
-  const vts = porId(E.viaturas);
-  const vt = d && vts[d.viatura_id];
-  const acao = proximaAcaoGuarnicao(oc.situacao);
-  const pendente = d && !d.aceito_em;
-  const seg = pendente ? segundosDesde(d.enviado_em) : 0;
-  const prio = PRIORIDADES[oc.prioridade];
-
-  let html = `<div class="cabecalho-oc">
-    <div style="min-width:0">
-      <div class="natureza">${esc(tituloOc(oc))}</div>
-      <div class="chips">${etiquetaSituacao(oc.situacao)}<span class="chip" style="--c:${prio?.cor}">Prioridade ${esc(prio?.rotulo || '')}</span></div>
-    </div>
-    ${emAndamento(oc.situacao) ? '<button class="botao perigo pequeno" data-acao="cancelar">Cancelar</button>' : ''}
-  </div>`;
-
-  // 1) Despachar (ocorrência aberta)
-  if (oc.situacao === 'aberta') {
-    html += `<div class="secao"><h3>Despachar viatura <span style="text-transform:none;letter-spacing:0;font-weight:500">mais perto primeiro</span></h3>
-      <div id="sugestoes-viaturas">${htmlSugestoes(oc)}</div>
-      <small class="suave">A lista só sugere: nada é despachado sem você confirmar.</small></div>`;
-  }
-
-  // 2) Viatura despachada
-  if (d && vt) {
-    const t = turnoDe(vt.id);
-    html += `<div class="secao"><h3>Viatura ${etiquetaSituacao(vt.situacao, SITUACOES_VIATURA)}</h3>
-      <div style="font-size:1.05rem;font-weight:800;margin-bottom:.2rem">🚑 ${esc(vt.prefixo)} <small style="font-weight:600">${esc(vt.tipo)}</small></div>
-      ${pendente && seg > LIMITE_ACEITE ? `<div class="alerta-aceite">⚠ Sem aceite há <span class="cronometro" data-desde="${d.enviado_em}">${formatarDuracao(seg)}</span>. Contate por rádio ou redespache.</div>` : ''}
-      <div class="suave" style="font-size:.88rem">Despachada às ${hora(d.enviado_em)}${d.aceito_em ? ` · aceita às ${hora(d.aceito_em)}` : ` · <b style="color:var(--amarelo)">aguardando aceite</b> (<span class="cronometro" data-desde="${d.enviado_em}">${formatarDuracao(seg)}</span>)`}</div>
-      ${t && t.equipe?.length ? `<div class="suave" style="font-size:.85rem;margin-top:.2rem">👥 ${t.equipe.map((p) => esc(`${p.nome}${p.funcao ? ' (' + p.funcao + ')' : ''}`)).join(', ')}</div>` : ''}
-      ${htmlQap(oc, vt)}
-      <details style="margin-top:.7rem"><summary class="suave" style="cursor:pointer;font-size:.82rem">Registrar via rádio (se a guarnição não conseguir tocar no app)</summary>
-        <div class="acoes-painel" style="margin-top:.5rem">${botoesRadio(acao)}</div></details>
-    </div>`;
-  }
-
-  // 3) Dados
-  html += `<div class="secao"><h3>Dados <a class="botao secundario pequeno" style="text-transform:none;letter-spacing:0" href="/ficha?id=${oc.id}" target="_blank" rel="noopener">Ficha / PDF</a></h3><dl class="dados">
-    <dt>Número</dt><dd><b>${esc(oc.numero)}</b></dd>
-    <dt>Endereço</dt><dd>${esc(oc.endereco)}${oc.referencia ? `<br><small>Ref.: ${esc(oc.referencia)}</small>` : ''}
-      <br><a href="https://www.google.com/maps/search/?api=1&query=${oc.lat},${oc.lng}" target="_blank" rel="noopener" style="font-size:.8rem">ver o ponto no Google Maps</a></dd>
-    ${oc.naturezas?.nome && oc.descricao ? `<dt>Relato</dt><dd>${esc(oc.descricao)}</dd>` : ''}
-    <dt>Solicitante</dt><dd>${esc(oc.solicitante_nome || '—')} ${oc.solicitante_telefone ? `· <a href="tel:${esc(oc.solicitante_telefone)}">${esc(oc.solicitante_telefone)}</a>` : ''}</dd>
-    <dt>Vítimas</dt><dd>${oc.n_vitimas}</dd>
-    <dt>Criada</dt><dd>${dataHora(oc.criada_em)} <small>(há <span class="cronometro" data-desde="${oc.criada_em}">${formatarDuracao(segundosDesde(oc.criada_em))}</span>)</small></dd>
-    ${oc.desfecho ? `<dt>Desfecho</dt><dd>${esc(DESFECHOS[oc.desfecho]?.rotulo)}${oc.hospitais?.nome ? ' → ' + esc(oc.hospitais.nome) : ''}${oc.observacao_desfecho ? `<br><small>${esc(oc.observacao_desfecho)}</small>` : ''}</dd>` : ''}
-    ${oc.motivo_cancelamento ? `<dt>Cancelamento</dt><dd>${esc(oc.motivo_cancelamento)}</dd>` : ''}
-  </dl></div>`;
-
-  // 4) Linha do tempo
-  html += `<div class="secao"><h3>Linha do tempo</h3><ul class="linha-tempo">${E.eventos.map((ev) => `<li>
-      <span class="quando">${hora(ev.em)}</span>${esc(TIPOS_EVENTO[ev.tipo] || ev.tipo)}
-      ${ev.viatura_id && vts[ev.viatura_id] ? ` · <b>${esc(vts[ev.viatura_id].prefixo)}</b>` : ''}
-      ${ev.motivo ? `<br><small>${esc(ev.motivo)}</small>` : ''}
-      ${new Date(ev.recebido_em) - new Date(ev.em) > 60000 ? `<br><span class="atrasado">enviado com atraso (sem internet) — recebido às ${hora(ev.recebido_em)}</span>` : ''}
-    </li>`).join('') || '<li>Carregando…</li>'}</ul></div>`;
-
-  abrirPainel(`Ocorrência ${oc.numero}`, html);
-  ligarAcoesDetalhe(oc, d);
-  if (oc.situacao === 'aberta') calcularRotas(oc);
-}
-
-// Posição do aparelho no momento do aceite (QAP) e a distância até o local e até a base
-function eventoAceite() {
-  return [...E.eventos].reverse().find((e) => e.tipo === 'aceita');
-}
-
-function htmlQap(oc, vt) {
-  const ev = eventoAceite();
-  if (!ev) return '';
-  if (ev.lat == null) return `<div class="caixa-qap" style="background:var(--painel-2)">📍 Aceite (QAP) às ${hora(ev.em)} — o aparelho não informou a posição (GPS desligado ou negado).</div>`;
-  const base = porId(E.bases)[vt.base_id];
-  const dLocal = distanciaKm(ev, oc);
-  const dBase = base && base.lat != null ? distanciaKm(ev, base) : null;
-  return `<div class="caixa-qap">
-    📍 <b>QAP às ${hora(ev.em)}</b>: a ${formatarDistancia(dLocal)} do local${dBase != null ? ` · ${dBase < 0.3 ? 'na base' : 'a ' + formatarDistancia(dBase) + ' da base'}` : ''}
-    <button class="botao secundario pequeno" data-ver-qap style="margin-left:.3rem">Ver no mapa</button></div>`;
-}
-
-function htmlSugestoes(oc) {
-  const lista = sugerirViaturas(E.viaturas, { lat: oc.lat, lng: oc.lng }, E.bases);
-  const fora = E.viaturas.filter((v) => v.situacao === 'fora_de_servico');
-  const htmlFora = fora.length ? `<div class="suave" style="font-size:.8rem;margin-top:.6rem">Fora de serviço:</div>` + fora.map((v) => `<div class="sugestao-viatura">
-      <span class="chip" style="--c:${SITUACOES_VIATURA.fora_de_servico.cor}">${esc(v.prefixo)}</span>
-      <div class="info"><small class="suave">${esc(v.tipo)} · fora de serviço</small></div>
-      <button class="botao secundario pequeno" data-despachar="${v.id}" data-fora="1">Pôr em serviço e despachar</button></div>`).join('') : '';
-  if (!lista.length) {
-    return (E.viaturas.length ? '<p class="suave">Nenhuma viatura disponível agora.</p>' : '<p class="suave">Nenhuma viatura cadastrada. Cadastre na aba <b>Viaturas</b> da lateral.</p>') + htmlFora;
-  }
-  const comRota = lista.map((v) => ({ ...v, rota: E.rotas[`${oc.id}|${v.id}|${v.origem?.lat},${v.origem?.lng}`] }));
-  comRota.sort((a, b) => (a.rota?.duracao_s ?? (a.distancia_km ?? 1e9) * 90) - (b.rota?.duracao_s ?? (b.distancia_km ?? 1e9) * 90));
-  return comRota.map((v) => `<div class="sugestao-viatura">
-      <span class="chip" style="--c:${SITUACOES_VIATURA.disponivel.cor}">${esc(v.prefixo)}</span>
-      <div class="info"><div>${esc(v.tipo)} · ${formatarDistancia(v.distancia_km)} ${v.origem?.fonte === 'base' ? '<small class="suave">(da base)</small>' : ''}</div>
-        <small class="suave">${v.rota ? `rota ≈ ${formatarDuracao(v.rota.duracao_s)} (${formatarDistancia(v.rota.distancia_m / 1000)})` : (v.origem ? 'calculando rota…' : 'sem posição conhecida')}</small></div>
-      <button class="botao azul pequeno" data-despachar="${v.id}">Despachar</button>
-    </div>${semGuarnicaoNoApp(v) ? '<div class="suave" style="font-size:.78rem;margin:-.2rem 0 .3rem">⚠ ninguém da guarnição no app: avise por rádio</div>' : ''}`).join('') + htmlFora;
-}
-
-// Tempo de rota das 5 mais próximas em linha reta (OSRM). Só melhora a ordem; nunca despacha.
-async function calcularRotas(oc) {
-  const lista = sugerirViaturas(E.viaturas, { lat: oc.lat, lng: oc.lng }, E.bases).filter((v) => v.origem).slice(0, 5);
-  const faltando = lista.filter((v) => !E.rotas[`${oc.id}|${v.id}|${v.origem.lat},${v.origem.lng}`]);
-  if (!faltando.length) return;
-  await Promise.all(faltando.map(async (v) => {
-    const r = await buscarRota(v.origem, { lat: oc.lat, lng: oc.lng });
-    E.rotas[`${oc.id}|${v.id}|${v.origem.lat},${v.origem.lng}`] = r || { duracao_s: null, distancia_m: (v.distancia_km || 0) * 1000, falhou: true };
-  }));
-  const caixa = $('#sugestoes-viaturas');
-  if (caixa && E.selecionada === oc.id) { caixa.innerHTML = htmlSugestoes(oc); ligarDespacho(oc); }
-}
-
-function botoesRadio(acao) {
-  return {
-    responder: '<button class="botao secundario pequeno" data-radio="aceitar">Aceite</button><button class="botao secundario pequeno" data-radio="recusar">Recusa</button>',
-    no_local: '<button class="botao secundario pequeno" data-radio="no_local">Chegou no local</button>',
-    desfecho: '<button class="botao secundario pequeno" data-radio="desfecho">Desfecho</button>',
-    no_hospital: '<button class="botao secundario pequeno" data-radio="no_hospital">Chegou no hospital</button>',
-    liberada: '<button class="botao secundario pequeno" data-radio="liberada">Liberada</button>',
-  }[acao] || '<small class="suave">—</small>';
-}
-
-function ligarDespacho(oc) {
-  $$('[data-despachar]').forEach((b) => {
-    b.onclick = async () => {
-      const v = porId(E.viaturas)[b.dataset.despachar];
-      const ok = await dialogo({ titulo: `Despachar ${v.prefixo}?`, texto: `${oc.numero} · ${nomeNatureza(oc)} — ${oc.endereco}`, confirmar: 'Despachar' });
-      if (!ok) return;
-      b.disabled = true;
-      try {
-        if (b.dataset.fora) await rpc('colocar_em_servico', { p_viatura_id: v.id, p_client_id: novoClientId() });
-        await rpc('despachar', { p_ocorrencia_id: oc.id, p_viatura_id: v.id, p_client_id: novoClientId() });
-        aviso(`${v.prefixo} despachada para ${oc.numero}.`, 'ok');
-        await recarregar();
-      } catch (e) { avisoErro(e); b.disabled = false; }
-    };
-  });
-}
-
-function ligarAcoesDetalhe(oc, d) {
-  ligarDespacho(oc);
-  const bq = $('[data-ver-qap]');
-  if (bq) bq.onclick = () => {
-    const ev = eventoAceite();
-    if (ev && ev.lat != null) mapa.fitBounds([[ev.lat, ev.lng], [oc.lat, oc.lng]], { padding: [80, 80], maxZoom: 17 });
-  };
-  const btnCancelar = $('[data-acao=cancelar]');
-  if (btnCancelar) btnCancelar.onclick = () => cancelarOcorrencia(oc.id);
-  $$('[data-radio]').forEach((b) => {
-    b.onclick = async () => {
-      try {
-        const tipo = b.dataset.radio;
-        const cid = novoClientId();
-        if (tipo === 'aceitar') {
-          if (!await dialogo({ titulo: 'Registrar aceite recebido por rádio?' })) return;
-          await rpc('responder_despacho', { p_despacho_id: d.id, p_aceitar: true, p_client_id: cid });
-        } else if (tipo === 'recusar') {
-          const motivo = await dialogo({ titulo: 'Recusa recebida por rádio', opcoes: MOTIVOS_RECUSA, campo: 'Observação', confirmar: 'Registrar recusa' });
-          if (!motivo) return;
-          await rpc('responder_despacho', { p_despacho_id: d.id, p_aceitar: false, p_motivo: motivo, p_client_id: cid });
-        } else if (tipo === 'desfecho') {
-          const r = await dialogoDesfecho(oc);
-          if (!r) return;
-          await rpc('encerrar_ocorrencia', { p_ocorrencia_id: oc.id, p_desfecho: r.desfecho, p_hospital_id: r.hospital || null, p_observacao: r.observacao, p_client_id: cid });
-        } else {
-          if (!await dialogo({ titulo: `Registrar “${TIPOS_EVENTO[tipo]}” informado por rádio?` })) return;
-          await rpc('registrar_evento', { p_ocorrencia_id: oc.id, p_tipo: tipo, p_client_id: cid });
-        }
-        aviso('Registrado.', 'ok');
-        await recarregar();
-      } catch (e) { avisoErro(e); }
-    };
-  });
-}
-
-async function cancelarOcorrencia(id) {
-  const oc = porId(E.ocorrencias)[id];
-  if (!oc) return;
-  const d = despachoAtivoDe(id);
-  const vt = d && porId(E.viaturas)[d.viatura_id];
-  const motivo = await dialogo({
-    titulo: `Cancelar ${oc.numero}?`,
-    texto: `${nomeNatureza(oc)} — ${oc.endereco}.${vt ? ` A viatura ${vt.prefixo} é liberada e avisada no app.` : ''} A ocorrência não é apagada: fica registrada como cancelada, com o motivo.`,
-    opcoes: MOTIVOS_CANCELAMENTO,
-    campo: 'Observação (obrigatória se escolher “Outro”)',
-    confirmar: 'Cancelar ocorrência',
-    perigo: true,
-  });
-  if (!motivo) return;
-  try {
-    await rpc('cancelar_ocorrencia', { p_ocorrencia_id: id, p_motivo: motivo, p_client_id: novoClientId() });
-    aviso(`Ocorrência ${oc.numero} cancelada${vt ? `; ${vt.prefixo} disponível` : ''}.`, 'ok');
-    await recarregar();
-  } catch (e) { avisoErro(e); }
-}
-
-function dialogoDesfecho(oc) {
-  return new Promise((resolver) => {
-    const dlg = document.createElement('dialog');
-    dlg.className = 'dialogo';
-    dlg.innerHTML = `<form method="dialog"><h2>Desfecho de ${esc(oc.numero)}</h2>
-      <label>Desfecho<select name="desfecho" required><option value="">Escolha…</option>
-        ${Object.entries(DESFECHOS).map(([k, v]) => `<option value="${k}">${esc(v.rotulo)}</option>`).join('')}</select></label>
-      <label class="oculto" data-hosp>Hospital de destino<select name="hospital"><option value="">Escolha…</option>
-        ${E.hospitais.map((h) => `<option value="${h.id}">${esc(h.nome)}</option>`).join('')}</select></label>
-      <label>Observação<textarea name="observacao" rows="2"></textarea></label>
-      <div class="acoes"><button type="button" class="botao secundario" data-voltar>Voltar</button><button class="botao" type="submit">Registrar</button></div></form>`;
-    document.body.appendChild(dlg);
-    const f = dlg.querySelector('form');
-    let resultado = null;
-    f.desfecho.onchange = () => {
-      const exige = DESFECHOS[f.desfecho.value]?.exigeHospital;
-      dlg.querySelector('[data-hosp]').classList.toggle('oculto', !exige);
-      f.hospital.required = Boolean(exige);
-    };
-    dlg.querySelector('[data-voltar]').onclick = () => dlg.close();
-    f.onsubmit = (ev) => {
-      ev.preventDefault();
-      resultado = { desfecho: f.desfecho.value, hospital: f.hospital.value, observacao: f.observacao.value };
-      dlg.close();
-    };
-    dlg.addEventListener('close', () => { dlg.remove(); resolver(resultado); });
-    dlg.showModal();
-  });
-}
-
-// ------------------------------------------------------------------ cronômetros e alertas
+// ===================================================================== cronômetros e alerta de despacho sem aceite
 setInterval(() => {
-  $$('.cronometro[data-desde]').forEach((el) => { el.textContent = formatarDuracao(segundosDesde(el.dataset.desde)); });
+  $$('[data-desde]').forEach((el) => { el.textContent = formatarDuracao(segundosDesde(el.dataset.desde)); });
   const agora = Date.now();
   for (const d of E.despachos) {
     if (d.aceito_em || segundosDesde(d.enviado_em) <= LIMITE_ACEITE) continue;
     if (E.alertados[d.id] && agora - E.alertados[d.id] < 30000) continue;
     const primeiro = !E.alertados[d.id];
     E.alertados[d.id] = agora;
-    const vt = porId(E.viaturas)[d.viatura_id];
-    const oc = porId(E.ocorrencias)[d.ocorrencia_id];
     bipe({ vezes: 2 });
     if (primeiro) {
-      aviso(`${vt?.prefixo || 'Viatura'} não aceitou ${oc?.numero || 'a ocorrência'} em ${formatarDuracao(LIMITE_ACEITE)}.`, 'alerta', 9000);
-      renderizar();
+      const vt = porId(E.viaturas)[d.viatura_id];
+      const oc = porId(E.ocorrencias)[d.ocorrencia_id];
+      aviso(`${vt?.prefixo || 'Viatura'} não aceitou ${oc?.numero || ''} em ${formatarDuracao(LIMITE_ACEITE)}. Contate por rádio.`, 'alerta', 9000);
+      renderIndicadores();
+      renderLista();
+      if (E.ctx?.tipo === 'oc' && E.ctx.id === d.ocorrencia_id) renderContexto();
     }
   }
 }, 1000);
 
-// ------------------------------------------------------------------ início
+// ===================================================================== início
 try {
   await carregarCadastros();
   await recarregar();
-  const idUrl = new URLSearchParams(location.search).get('ocorrencia');
-  if (idUrl) selecionar(idUrl);
+  const id = new URLSearchParams(location.search).get('ocorrencia');
+  if (id) abrirOcorrencia(id);
 } catch (e) {
   avisoErro(e);
 }

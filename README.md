@@ -22,7 +22,7 @@ Sem internet, cada toque vai para uma fila no aparelho, com a hora real do toque
 | Tela | Para quem | O que faz |
 |---|---|---|
 | `/` | todos | Login (e-mail e senha) |
-| `/central` | atendente, despachante, gestor | Mapa, busca de endereço (clique na gota → criar ocorrência), **ocorrência rápida** (endereço + descrição + viatura, cria e despacha de uma vez) ou completa, fila com tempo correndo, **quadro de viaturas** (disponíveis, em atendimento, indisponíveis, fora de serviço; colocar/tirar de serviço; cadastrar), aviso de aceite com a **posição do QAP**, alerta de despacho sem aceite, cancelamento, registro via rádio |
+| `/central` | atendente, despachante, gestor | **Console de despacho**: mapa em tela cheia; busca de endereço em destaque (endereço com número, CEP, coordenada ou **link do Google Maps**); painel de ocorrências e viaturas à esquerda; painel de contexto à direita (novo atendimento → confere o ponto → escolhe a viatura pela mais rápida → **Despachar**); rota da viatura até o local no mapa; guarnição vinculada a cada viatura; etapas da ocorrência; aceite com QAP; cancelamento; registro via rádio |
 | `/guarnicao` | guarnição (e gestor) | Turno e equipe, disponível/indisponível, chamado com alarme, rota, botões de cada etapa, desfecho, fila sem internet |
 | `/gestao` | gestor | Viaturas, bases, hospitais, naturezas, usuários e papéis, indicadores (média e P90), histórico, auditoria |
 | `/ficha?id=…` | central | Ficha da ocorrência para imprimir ou salvar em PDF (dados, trajeto no mapa, despachos, tempos, linha do tempo) |
@@ -109,6 +109,19 @@ Use duas janelas: o computador com a central e o celular (ou uma janela anônima
 9. Deixe um despacho sem aceite por 2 minutos: a central apita e destaca a ocorrência.
 
 ## Busca de endereço
+
+**Arquitetura escolhida** (custo, limite e manutenção):
+
+| Caminho | Precisão do número | Custo | Precisa de chave |
+|---|---|---|---|
+| **Link do Google Maps colado na busca** (Compartilhar → Copiar link) | exata (pino do Google) | grátis | não |
+| **Google Places + Geocoding** (`GEOCODER_PROVIDER=google`) | exata, com sugestões enquanto digita | cota gratuita mensal; depois pago por uso; sessão de busca reduz o custo | sim (só no servidor) |
+| OpenStreetMap (padrão gratuito) | rua certa; número muitas vezes aproximado | grátis | não |
+| CEP (BrasilAPI/ViaCEP) e coordenada | rua do CEP / exata | grátis | não |
+
+Abrir o Google Maps e ele devolver o local automaticamente para outro site não é possível (o Google não oferece esse retorno); por isso o caminho gratuito e exato é colar o link compartilhado. O servidor segue o link curto (`maps.app.goo.gl`) e lê a coordenada do pino.
+
+### Como usar
 
 A busca no topo da Central aceita:
 - **endereço com número**: `Rua XV de Novembro, 500` ou `Av Sete de Setembro 2775 Curitiba`;

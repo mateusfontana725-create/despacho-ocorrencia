@@ -1,6 +1,6 @@
 // Service worker: guarda as telas e scripts para a guarnição abrir o app mesmo sem internet.
 // Rede primeiro (sempre a versão mais nova); cache só quando a rede falha. Dados do Supabase nunca vão para o cache.
-const CACHE = 'despacho-v3';
+const CACHE = 'despacho-v4';
 const CACHE_MAPA = 'despacho-mapa-v1';
 const LIMITE_AZULEJOS = 1500;
 
@@ -17,7 +17,7 @@ async function guardarAzulejo(req, resp) {
 const ARQUIVOS = [
   '/', '/index.html', '/guarnicao', '/guarnicao.html', '/central', '/central.html',
   '/css/estilo.css', '/js/supa.js', '/js/erros.js', '/js/fila.js', '/js/regras.js', '/js/mapa.js',
-  '/js/guarnicao.js', '/js/central.js', '/icone.svg', '/manifest.json',
+  '/js/guarnicao.js', '/js/central.js', '/css/central.css', '/icone.svg', '/manifest.json',
   'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.118.0/dist/umd/supabase.js',
   'https://unpkg.com/leaflet@1.9.4/dist/leaflet.js',
   'https://unpkg.com/leaflet@1.9.4/dist/leaflet.css',
@@ -37,7 +37,7 @@ self.addEventListener('fetch', (e) => {
   const url = new URL(req.url);
   const ehApp = url.origin === location.origin && !url.pathname.startsWith('/api/');
   const ehCdn = url.hostname === 'cdn.jsdelivr.net' || url.hostname === 'unpkg.com';
-  const ehMapa = url.hostname.endsWith('tile.openstreetmap.org');
+  const ehMapa = url.hostname.endsWith('tile.openstreetmap.org') || url.hostname === 'server.arcgisonline.com';
   if (!ehApp && !ehCdn && !ehMapa) return;
   e.respondWith((async () => {
     const cache = await caches.open(ehMapa ? CACHE_MAPA : CACHE);

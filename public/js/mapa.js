@@ -5,13 +5,17 @@ import { esc } from './supa.js';
 
 export function criarMapa(elemento, centro, zoom = 12) {
   const mapa = L.map(elemento, { zoomControl: true }).setView([centro.lat, centro.lng], zoom);
+  // Mapa padrão: ruas da Esri (limpo e com nomes); OpenStreetMap e satélite como opção
+  const limpo = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}', {
+    maxZoom: 19, attribution: 'Mapa &copy; Esri, HERE, Garmin, &copy; OpenStreetMap',
+  }).addTo(mapa);
   const ruas = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
     maxZoom: 19, attribution: '&copy; colaboradores do OpenStreetMap',
-  }).addTo(mapa);
+  });
   const satelite = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {
     maxZoom: 19, attribution: 'Imagens &copy; Esri',
   });
-  L.control.layers({ Ruas: ruas, 'Satélite': satelite }, null, { position: 'topright' }).addTo(mapa);
+  L.control.layers({ Mapa: limpo, 'Ruas detalhadas': ruas, 'Satélite': satelite }, null, { position: 'topright' }).addTo(mapa);
   L.control.scale({ imperial: false, position: 'bottomleft' }).addTo(mapa);
   adicionarControles(mapa, centro, zoom);
   return mapa;

@@ -48,3 +48,17 @@ test('deduplicar e ordenar', () => {
   assert.equal(poi.principal, 'Shopping Mueller — Avenida Cândido de Abreu, 127');
   assert.equal(siglaUf('Paraná'), 'PR');
 });
+
+import { ehLinkGoogleMaps, coordenadaDoLink, nomeDoLink } from '../lib/endereco.js';
+
+test('link do Google Maps', () => {
+  const longo = 'https://www.google.com/maps/place/Hospital+Universit%C3%A1rio+Cajuru/@-25.4429,-49.2391,17z/data=!3m1!4b1!4m6!3m5!1s0x0:0x0!8m2!3d-25.4431567!4d-49.2365411!16s';
+  assert.equal(ehLinkGoogleMaps(longo), true);
+  assert.equal(ehLinkGoogleMaps('https://maps.app.goo.gl/AbCdEf123'), true);
+  assert.equal(ehLinkGoogleMaps('Rua XV'), false);
+  assert.deepEqual(coordenadaDoLink(longo), { lat: -25.4431567, lng: -49.2365411 }); // pino, não o centro da tela
+  assert.equal(nomeDoLink(longo), 'Hospital Universitário Cajuru');
+  assert.deepEqual(coordenadaDoLink('https://www.google.com/maps/search/?api=1&query=-25.43,-49.27'), { lat: -25.43, lng: -49.27 });
+  assert.deepEqual(coordenadaDoLink('https://www.google.com/maps/@-25.4,-49.2,15z'), { lat: -25.4, lng: -49.2 });
+  assert.equal(coordenadaDoLink('https://www.google.com/maps'), null);
+});
