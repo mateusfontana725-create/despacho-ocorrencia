@@ -265,3 +265,46 @@ test('máquina de situações do banco é igual à do front (regras.js)', async 
     }
   }
 });
+
+test('ocorrência rápida: sem natureza, prioridade padrão amarela', async () => {
+  const c = await rpc(U.atendente, `select public.criar_ocorrencia(p_endereco => 'Rua Rápida, 1', p_lat => -25.4, p_lng => -49.2, p_descricao => 'Queda de moto', p_client_id => $1)`, [cid()]);
+  const o = await db.query('select prioridade, natureza_id, descricao from public.ocorrencias where id = $1', [c.ocorrencia_id]);
+  assert.equal(o.rows[0].prioridade, 'amarelo');
+  assert.equal(o.rows[0].natureza_id, null);
+  assert.equal(o.rows[0].descricao, 'Queda de moto');
+  assert.match(await erroDe(rpc(U.atendente, `select public.criar_ocorrencia(p_endereco => 'R', p_lat => 0, p_lng => 0, p_natureza_id => '00000000-0000-0000-0000-00000000ffff', p_client_id => $1)`, [cid()])), /E_NATUREZA_INVALIDA/);
+  ids.ocRapida = c.ocorrencia_id;
+});
+
+test('central coloca em serviço, despacha, guarnição entra no turno e aceita; central retira de serviço', async () => {
+  // v1 está fora de serviço (turno encerrado no teste anterior)
+  assert.match(await erroDe(rpc(U.guarnicao1, 'select public.colocar_em_servico($1, $2)', [ids.v1, cid()])), /E_SEM_PERMISSAO/);
+  await rpc(U.atendente, 'select public.colocar_em_servico($1, $2)', [ids.v1, cid()]);
+  assert.match(await erroDe(rpc(U.atendente, 'select public.colocar_em_servico($1, $2)', [ids.v1, cid()])), /E_VIATURA_JA_EM_SERVICO/);
+  assert.equal((await db.query('select situacao from public.viaturas where id = $1', [ids.v1])).rows[0].situacao, 'disponivel');
+
+  const d = await rpc(U.atendente, 'select public.despachar($1, $2, $3)', [ids.ocRapida, ids.v1, cid()]);
+  // ninguém no turno ainda: a guarnição entra depois e já vê o chamado
+  await rpc(U.guarnicao1, `select public.abrir_turno($1, '[]', $2)`, [ids.v1, cid()]);
+  assert.equal((await como(U.guarnicao1, 'select count(*)::int n from public.ocorrencias where id = $1', [ids.ocRapida])).rows[0].n, 1);
+  await rpc(U.guarnicao1, 'select public.responder_despacho($1, true, null, $2, now(), -25.41, -49.21)', [d.despacho_id, cid()]);
+  const v = await db.query('select ultima_lat from public.viaturas where id = $1', [ids.v1]);
+  assert.equal(v.rows[0].ultima_lat, -25.41); // posição do aceite (QAP) fica visível para a central
+
+  assert.match(await erroDe(rpc(U.atendente, 'select public.retirar_de_servico($1, null, $2)', [ids.v1, cid()])), /E_VIATURA_EM_OCORRENCIA/);
+  await rpc(U.atendente, `select public.cancelar_ocorrencia($1, 'teste', $2)`, [ids.ocRapida, cid()]);
+  await rpc(U.atendente, `select public.retirar_de_servico($1, 'Fim do expediente', $2)`, [ids.v1, cid()]);
+  assert.equal((await db.query('select situacao from public.viaturas where id = $1', [ids.v1])).rows[0].situacao, 'fora_de_servico');
+  assert.equal((await db.query('select count(*)::int n from public.turnos where viatura_id = $1 and fim is null', [ids.v1])).rows[0].n, 0);
+});
+
+test('atualização: banco com o schema antigo recebe o schema novo sem erro', async () => {
+  const antigo = readFileSync(new URL('./fixtures/schema-v1.sql', import.meta.url), 'utf8');
+  const outro = new PGlite();
+  await outro.exec(AUTH_FALSO);
+  await outro.exec(antigo);
+  await outro.exec(schema);
+  const r = await outro.query(`select count(*)::int n from pg_proc where proname = 'criar_ocorrencia'`);
+  assert.equal(r.rows[0].n, 1);
+  await outro.close();
+});

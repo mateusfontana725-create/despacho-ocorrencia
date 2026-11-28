@@ -305,7 +305,7 @@ create or replace function public.criar_ocorrencia(
   p_endereco text,
   p_lat double precision,
   p_lng double precision,
-  p_natureza_id uuid,
+  p_natureza_id uuid default null,
   p_prioridade text default null,
   p_n_vitimas int default 1,
   p_descricao text default null,
@@ -332,11 +332,12 @@ begin
 
   if coalesce(trim(p_endereco), '') = '' then perform public._erro('E_ENDERECO_OBRIGATORIO'); end if;
   if p_lat is null or p_lng is null then perform public._erro('E_COORDENADA_OBRIGATORIA'); end if;
-  if p_natureza_id is null or not exists (select 1 from public.naturezas where id = p_natureza_id) then
+  -- Natureza opcional (ocorrência rápida); se vier, precisa existir
+  if p_natureza_id is not null and not exists (select 1 from public.naturezas where id = p_natureza_id) then
     perform public._erro('E_NATUREZA_INVALIDA');
   end if;
 
-  v_prioridade := coalesce(p_prioridade, (select prioridade_padrao from public.naturezas where id = p_natureza_id));
+  v_prioridade := coalesce(p_prioridade, (select prioridade_padrao from public.naturezas where id = p_natureza_id), 'amarelo');
   if v_prioridade not in ('vermelho','amarelo','verde') then perform public._erro('E_PRIORIDADE_INVALIDA'); end if;
 
   insert into public.contador_ocorrencias (ano, ultimo) values (v_ano, 1)

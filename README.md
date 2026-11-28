@@ -7,8 +7,8 @@ Aplicativo de **despacho de ambulâncias e viaturas** do COBOM: a central cadast
 ## Fluxo
 
 1. O COBOM recebe a ligação e cadastra a ocorrência (busca o endereço no mapa e arrasta o marcador para corrigir).
-2. O COBOM despacha uma viatura. O app sugere as viaturas disponíveis por tempo de rota, mas **nada é despachado sem confirmação**.
-3. A guarnição recebe o chamado com alarme e toca em **Aceitar** ou **Recusar** (com motivo). Na recusa, a ocorrência volta para a fila.
+2. O COBOM despacha uma viatura (na ocorrência rápida já escolhe a viatura no mesmo formulário). Viatura fora de serviço pode ser colocada em serviço pela central na hora. O app sugere as viaturas disponíveis por tempo de rota, mas **nada é despachado sem confirmação**.
+3. A guarnição recebe o chamado com alarme e toca em **Aceitar — QAP** (a central recebe a hora e a posição do aparelho nesse momento, e vê a que distância ele está do local e da base) ou **Recusar** (com motivo). Na recusa, a ocorrência volta para a fila.
 4. A guarnição vê a rota e pode abrir no **Google Maps** ou no **Waze**. Ao chegar, toca em **Cheguei no local**.
 5. Registra o desfecho: encaminhado ao hospital, atendido no local, recusou atendimento, óbito, sem vítima no local, trote ou cancelado.
 6. Se encaminhou: toca em **Cheguei no hospital** e depois em **Liberado**. A viatura volta a ficar disponível.
@@ -20,7 +20,7 @@ Sem internet, cada toque vai para uma fila no aparelho, com a hora real do toque
 | Tela | Para quem | O que faz |
 |---|---|---|
 | `/` | todos | Login (e-mail e senha) |
-| `/central` | atendente, despachante, gestor | Mapa, busca de endereço, nova ocorrência, fila com tempo correndo, viaturas, despacho, alerta de despacho sem aceite, cancelamento, registro via rádio |
+| `/central` | atendente, despachante, gestor | Mapa, busca de endereço (clique na gota → criar ocorrência), **ocorrência rápida** (endereço + descrição + viatura, cria e despacha de uma vez) ou completa, fila com tempo correndo, **quadro de viaturas** (disponíveis, em atendimento, indisponíveis, fora de serviço; colocar/tirar de serviço; cadastrar), aviso de aceite com a **posição do QAP**, alerta de despacho sem aceite, cancelamento, registro via rádio |
 | `/guarnicao` | guarnição (e gestor) | Turno e equipe, disponível/indisponível, chamado com alarme, rota, botões de cada etapa, desfecho, fila sem internet |
 | `/gestao` | gestor | Viaturas, bases, hospitais, naturezas, usuários e papéis, indicadores (média e P90), histórico, auditoria |
 | `/ficha?id=…` | central | Ficha da ocorrência para imprimir ou salvar em PDF (dados, trajeto no mapa, despachos, tempos, linha do tempo) |
@@ -122,6 +122,10 @@ npm test        # regras, fila e schema num Postgres real (PGlite)
 npm run schema  # remonta supabase/schema.sql a partir das migrações
 npm run dev     # servidor local em http://localhost:3000 (lê o .env; veja .env.exemplo)
 ```
+
+### Atualizar um banco que já existe
+
+Se você já rodou o `schema.sql` antes, rode no SQL Editor só a migração nova (ex.: `supabase/migracoes/003_ocorrencia_rapida_e_viaturas.sql`) ou o `schema.sql` inteiro de novo. Os dois caminhos funcionam e não apagam dados.
 
 Para mudar o banco, crie `supabase/migracoes/003_….sql` (idempotente), rode `npm run schema` e rode o novo trecho no SQL Editor.
 

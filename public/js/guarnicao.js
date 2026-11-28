@@ -99,11 +99,12 @@ function estadoExibido() {
 }
 
 /** Um toque: guarda na fila com hora e posição do momento e tenta enviar. */
-async function tocar({ rpcNome, args, efeito, descricao, comPosicao = true }) {
+async function tocar({ rpcNome, args, efeito, descricao, comPosicao = true, esperaGps = 4000, avisarSemGps = false }) {
   liberarSom();
   const em = new Date().toISOString();
   const client_id = novoClientId();
-  const pos = comPosicao ? await posicaoAtual(4000) : null;
+  const pos = comPosicao ? await posicaoAtual(esperaGps) : null;
+  if (comPosicao && avisarSemGps && !pos) aviso('GPS indisponível: a central não vai ver sua posição. Ative a localização do aparelho.', 'alerta', 8000);
   const argsFinal = { ...args, p_client_id: client_id };
   if (comPosicao) Object.assign(argsFinal, { p_em: em, p_lat: pos?.lat ?? null, p_lng: pos?.lng ?? null });
   fila.adicionar({ rpc: rpcNome, args: argsFinal, client_id, em, efeito, descricao });
@@ -227,10 +228,10 @@ function telaAbrirTurno(e) {
   const vts = e.viaturas || [];
   tela.innerHTML = `<div class="cartao">
     <h2>Abrir turno</h2>
-    <p class="suave">Escolha a viatura e informe a equipe a bordo. A viatura fica <b>disponível</b> para a central.</p>
+    <p class="suave">Escolha a viatura em que você está e informe a equipe a bordo. Se a central já colocou a viatura em serviço, você entra no mesmo turno e passa a receber os chamados dela.</p>
     <form id="form-turno">
       <label>Viatura<select name="viatura" required><option value="">Escolha…</option>
-        ${vts.map((v) => `<option value="${v.id}">${esc(v.prefixo)} — ${esc(v.tipo)} (${esc(SITUACOES_VIATURA[v.situacao]?.rotulo || v.situacao)})</option>`).join('')}
+        ${vts.map((v) => `<option value="${v.id}">${esc(v.prefixo)} — ${esc(v.tipo)} (${v.situacao === 'fora_de_servico' ? 'fora de serviço' : 'em serviço: ' + esc(SITUACOES_VIATURA[v.situacao]?.rotulo || v.situacao)})</option>`).join('')}
       </select></label>
       <div class="suave" style="font-size:.85rem;margin-bottom:.3rem">Equipe a bordo</div>
       <div id="equipe"></div>
@@ -333,9 +334,10 @@ function telaChamado(e) {
       <div class="suave">Vítimas: ${oc.n_vitimas}${oc.descricao ? ' · ' + esc(oc.descricao) : ''}</div>
     </div>
     <div class="grade-botoes">
-      <button class="botao verde gigante" id="btn-aceitar">ACEITAR</button>
+      <button class="botao verde gigante" id="btn-aceitar">ACEITAR — QAP<br><small style="font-size:.8rem;font-weight:500">na viatura, saindo</small></button>
       <button class="botao secundario gigante" id="btn-recusar">Recusar</button>
-    </div>`;
+    </div>
+    <p class="suave" style="font-size:.85rem;text-align:center">Ao aceitar, a central recebe a hora e a sua posição neste momento.</p>`;
   iniciarSomChamado();
   posicaoAtual(5000).then((p) => {
     const el = $('#distancia');
@@ -343,7 +345,10 @@ function telaChamado(e) {
   });
   $('#btn-aceitar').onclick = () => {
     pararSomChamado();
-    tocar({ rpcNome: 'responder_despacho', args: { p_despacho_id: e.despacho.id, p_aceitar: true }, efeito: { tipo: 'aceitar' }, descricao: 'Aceitar' });
+    $('#btn-aceitar').disabled = true;
+    $('#btn-aceitar').textContent = 'Pegando posição…';
+    tocar({ rpcNome: 'responder_despacho', args: { p_despacho_id: e.despacho.id, p_aceitar: true }, efeito: { tipo: 'aceitar' },
+      descricao: 'Aceitar (QAP)', esperaGps: 8000, avisarSemGps: true });
   };
   $('#btn-recusar').onclick = async () => {
     pararSomChamado();

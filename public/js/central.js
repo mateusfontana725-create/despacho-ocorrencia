@@ -5,7 +5,7 @@ import {
 } from './supa.js';
 import {
   PRIORIDADES, SITUACOES_OCORRENCIA, SITUACOES_VIATURA, DESFECHOS, TIPOS_EVENTO, MOTIVOS_RECUSA, MOTIVOS_INDISPONIVEL,
-  ordenarFila, sugerirViaturas, formatarDuracao, formatarDistancia, proximaAcaoGuarnicao, emAndamento, novoClientId,
+  TIPOS_VIATURA, ordenarFila, sugerirViaturas, distanciaKm, formatarDuracao, formatarDistancia, proximaAcaoGuarnicao, emAndamento, novoClientId,
 } from './regras.js';
 import { criarMapa, iconeViatura, iconeOcorrencia, iconeLugar, iconeNovoPonto, buscarRota } from './mapa.js';
 
@@ -85,6 +85,20 @@ function detectarRecusas() {
         bipe({ vezes: 2, freq: 600 });
       }
     }
+    // Aceite: a guarnição tocou em "Aceitar (QAP)"; a posição do aparelho no aceite já está na viatura
+    for (const d of E.despachos) {
+      const antes = E.despachosAnteriores[d.id];
+      if (!antes || antes.aceito_em || !d.aceito_em) continue;
+      const vt = vts[d.viatura_id];
+      const oc = ocs[d.ocorrencia_id];
+      const comGps = vt && vt.ultima_lat != null && vt.ultima_posicao_em && Math.abs(new Date(vt.ultima_posicao_em) - new Date(d.aceito_em)) < 120000;
+      const dist = comGps && oc ? formatarDistancia(distanciaKm({ lat: vt.ultima_lat, lng: vt.ultima_lng }, oc)) : null;
+      aviso(`✅ ${vt?.prefixo || 'Viatura'} ACEITOU ${oc?.numero || ''} (QAP) às ${hora(d.aceito_em)}${dist ? ` — está a ${dist} do local` : ' — sem GPS no aceite'}.`, 'ok', 10000);
+      bipe({ vezes: 1, freq: 1100 });
+      if (comGps && oc && (E.selecionada === oc.id || !E.selecionada)) {
+        mapa.fitBounds([[vt.ultima_lat, vt.ultima_lng], [oc.lat, oc.lng]], { padding: [80, 80], maxZoom: 16 });
+      }
+    }
   }
   E.despachosAnteriores = atuais;
 }
@@ -146,23 +160,100 @@ function itemOcorrencia(o) {
   </div>`;
 }
 
+const EM_ATENDIMENTO = ['empenhada', 'no_local', 'transportando', 'no_hospital'];
+const GRUPOS_VIATURA = [
+  { chave: 'disponivel', rotulo: 'Disponíveis', cor: SITUACOES_VIATURA.disponivel.cor, filtro: (v) => v.situacao === 'disponivel' },
+  { chave: 'atendimento', rotulo: 'Em atendimento', cor: SITUACOES_VIATURA.empenhada.cor, filtro: (v) => EM_ATENDIMENTO.includes(v.situacao) },
+  { chave: 'indisponivel', rotulo: 'Indisponíveis', cor: SITUACOES_VIATURA.indisponivel.cor, filtro: (v) => v.situacao === 'indisponivel' },
+  { chave: 'fora', rotulo: 'Fora de serviço', cor: SITUACOES_VIATURA.fora_de_servico.cor, filtro: (v) => v.situacao === 'fora_de_servico' },
+];
+
+// Viatura em serviço, mas nenhum aparelho da guarnição entrou no turno pelo app
+function semGuarnicaoNoApp(v) {
+  const t = turnoDe(v.id);
+  return v.situacao !== 'fora_de_servico' && (!t || !(t.usuarios || []).length);
+}
+
 function itemViatura(v) {
   const t = turnoDe(v.id);
   const base = porId(E.bases)[v.base_id];
   const equipe = t ? (t.equipe || []).map((p) => p.nome).filter(Boolean).join(', ') : '';
-  const podeAlternar = ['disponivel', 'indisponivel'].includes(v.situacao);
+  const desp = E.despachos.find((d) => d.viatura_id === v.id);
+  const oc = desp && porId(E.ocorrencias)[desp.ocorrencia_id];
+  const aparelhos = t ? (t.usuarios || []).length : 0;
+  let acoes = '';
+  if (v.situacao === 'fora_de_servico') acoes = `<button class="botao verde pequeno" data-acao-vt="servico" data-vt="${v.id}">Colocar em serviço</button>`;
+  else if (v.situacao === 'disponivel') acoes = `<button class="botao secundario pequeno" data-acao-vt="indisponivel" data-vt="${v.id}">Indisponível</button><button class="botao secundario pequeno" data-acao-vt="retirar" data-vt="${v.id}">Tirar de serviço</button>`;
+  else if (v.situacao === 'indisponivel') acoes = `<button class="botao verde pequeno" data-acao-vt="disponivel" data-vt="${v.id}">Disponível</button><button class="botao secundario pequeno" data-acao-vt="retirar" data-vt="${v.id}">Tirar de serviço</button>`;
+  else if (oc) acoes = `<button class="botao azul pequeno" data-ver-oc="${oc.id}">Ver ${esc(oc.numero.slice(-6))}</button>`;
   return `<div class="item" data-viatura="${v.id}">
     <div class="barra" style="background:${SITUACOES_VIATURA[v.situacao]?.cor}"></div>
     <div style="min-width:0">
       <div class="titulo">${esc(v.prefixo)} <small>${esc(v.tipo)}</small></div>
-      <div class="sub">${etiquetaSituacao(v.situacao, SITUACOES_VIATURA)} ${v.motivo_indisponivel ? esc(v.motivo_indisponivel) : ''}</div>
+      <div class="sub">${etiquetaSituacao(v.situacao, SITUACOES_VIATURA)} ${v.motivo_indisponivel ? esc(v.motivo_indisponivel) : ''}${oc ? ` · ${esc(oc.numero)}${desp.aceito_em ? '' : ' <b>(aguardando aceite)</b>'}` : ''}</div>
       <div class="sub">${equipe ? '👥 ' + esc(equipe) : (base ? '🏠 ' + esc(base.nome) : '')}</div>
+      ${v.situacao !== 'fora_de_servico' ? `<div class="sub">${aparelhos ? `📱 ${aparelhos} aparelho(s) da guarnição no app` : '⚠ ninguém da guarnição entrou no app — chamado só por rádio'}</div>` : ''}
     </div>
     <div class="direita">
       ${v.ultima_posicao_em ? `<small title="último toque com posição">📍 ${hora(v.ultima_posicao_em)}</small>` : ''}
-      ${podeAlternar ? `<button class="botao secundario pequeno" data-alternar="${v.id}">${v.situacao === 'disponivel' ? 'Indisponível' : 'Disponível'}</button>` : ''}
+      <div style="display:flex;flex-direction:column;gap:.25rem;align-items:flex-end">${acoes}</div>
     </div>
   </div>`;
+}
+
+function htmlAbaViaturas() {
+  const vts = [...E.viaturas].sort((a, b) => a.prefixo.localeCompare(b.prefixo));
+  const filtro = E.filtroViatura || null;
+  let html = `<div style="display:grid;grid-template-columns:1fr 1fr;gap:.4rem;padding:.6rem .8rem;border-bottom:1px solid var(--borda)">
+    ${GRUPOS_VIATURA.map((g) => {
+      const n = vts.filter(g.filtro).length;
+      return `<button class="botao secundario pequeno" data-filtro-vt="${g.chave}" style="justify-content:space-between;${filtro === g.chave ? `border-color:${g.cor};border-width:2px` : ''}">
+        <span><span class="prioridade-bolinha" style="background:${g.cor}"></span> ${g.rotulo}</span><b>${n}</b></button>`;
+    }).join('')}
+  </div>`;
+  if (perfil.papel === 'gestor') {
+    html += `<div style="display:flex;gap:.4rem;padding:.5rem .8rem;border-bottom:1px solid var(--borda)">
+      <button class="botao pequeno" id="btn-cadastrar-vt">+ Cadastrar viatura</button>
+      <a class="botao secundario pequeno" href="/gestao#viaturas">Editar cadastros</a></div>`;
+  }
+  if (!vts.length) {
+    return html + `<div class="lista-vazia">Nenhuma viatura cadastrada.${perfil.papel === 'gestor' ? '<br>Clique em “+ Cadastrar viatura”.' : '<br>Peça ao gestor para cadastrar.'}</div>`;
+  }
+  for (const g of GRUPOS_VIATURA) {
+    if (filtro && filtro !== g.chave) continue;
+    const grupo = vts.filter(g.filtro);
+    if (!grupo.length) continue;
+    html += `<div class="secao-lista">${g.rotulo} (${grupo.length})</div>` + grupo.map(itemViatura).join('');
+  }
+  return html;
+}
+
+function abrirCadastroViatura() {
+  E.modo = 'cadastro';
+  E.selecionada = null;
+  abrirPainel('Cadastrar viatura', `<form id="form-viatura">
+    <label>Prefixo<input name="prefixo" required placeholder="ex.: USA-01, USB-03, ABTR-02"></label>
+    <label>Tipo<select name="tipo">${Object.entries(TIPOS_VIATURA).map(([k, t]) => `<option value="${k}">${esc(t)}</option>`).join('')}</select></label>
+    <label>Base<select name="base"><option value="">— sem base —</option>${E.bases.map((b) => `<option value="${b.id}">${esc(b.nome)}</option>`).join('')}</select></label>
+    <label style="display:flex;gap:.5rem;align-items:center"><input type="checkbox" name="servico" style="width:auto" checked> Já colocar em serviço (disponível para despacho)</label>
+    <button class="botao" type="submit" style="width:100%">Salvar viatura</button>
+    <p class="suave" style="font-size:.85rem">A base serve para mostrar a viatura no mapa antes do primeiro toque com GPS. Cadastre bases e hospitais em <a href="/gestao#bases">Gestão</a>.</p>
+  </form>`);
+  const f = $('#form-viatura');
+  f.prefixo.focus();
+  f.onsubmit = async (ev) => {
+    ev.preventDefault();
+    const b = f.querySelector('[type=submit]');
+    b.disabled = true;
+    try {
+      const id = await rpc('salvar_viatura', { p_id: null, p_prefixo: f.prefixo.value, p_tipo: f.tipo.value, p_base_id: f.base.value || null, p_ativa: true });
+      if (f.servico.checked) await rpc('colocar_em_servico', { p_viatura_id: id, p_client_id: novoClientId() });
+      aviso(`Viatura ${f.prefixo.value.toUpperCase()} cadastrada${f.servico.checked ? ' e em serviço' : ''}.`, 'ok');
+      await recarregar();
+      f.prefixo.value = '';
+      f.prefixo.focus();
+    } catch (e) { avisoErro(e); } finally { b.disabled = false; }
+  };
 }
 
 function renderLista() {
@@ -182,13 +273,7 @@ function renderLista() {
     if (abertas.length) html += `<div class="secao-lista">Aguardando despacho (${abertas.length})</div>` + abertas.map(itemOcorrencia).join('');
     if (andamento.length) html += `<div class="secao-lista">Em andamento (${andamento.length})</div>` + andamento.map(itemOcorrencia).join('');
   } else if (E.aba === 'viaturas') {
-    const ordem = Object.keys(SITUACOES_VIATURA);
-    const vts = [...E.viaturas].sort((a, b) => ordem.indexOf(a.situacao) - ordem.indexOf(b.situacao) || a.prefixo.localeCompare(b.prefixo));
-    const emServico = vts.filter((v) => v.situacao !== 'fora_de_servico');
-    const fora = vts.filter((v) => v.situacao === 'fora_de_servico');
-    html = (emServico.length ? `<div class="secao-lista">Em serviço (${emServico.length})</div>` + emServico.map(itemViatura).join('') : '')
-      + (fora.length ? `<div class="secao-lista">Fora de serviço (${fora.length})</div>` + fora.map(itemViatura).join('') : '');
-    if (!vts.length) html = '<div class="lista-vazia">Nenhuma viatura cadastrada. Cadastre na Gestão.</div>';
+    html = htmlAbaViaturas();
   } else {
     const fechadas = E.ocorrencias.filter((o) => !emAndamento(o.situacao))
       .sort((a, b) => new Date(b.encerrada_em) - new Date(a.encerrada_em));
@@ -200,27 +285,38 @@ function renderLista() {
   $$('[data-id]', lista).forEach((el) => { el.onclick = () => selecionar(el.dataset.id); });
   $$('[data-viatura]', lista).forEach((el) => {
     el.onclick = (ev) => {
-      if (ev.target.closest('[data-alternar]')) return;
+      if (ev.target.closest('button')) return;
       const v = porId(E.viaturas)[el.dataset.viatura];
       const p = posicaoViatura(v);
       if (p) mapa.flyTo([p.lat, p.lng], 15);
       else aviso('Viatura sem posição conhecida (sem toque com GPS e sem base com coordenada).');
     };
   });
-  $$('[data-alternar]', lista).forEach((b) => { b.onclick = () => alternarViatura(b.dataset.alternar); });
+  $$('[data-acao-vt]', lista).forEach((b) => { b.onclick = () => acaoViatura(b.dataset.vt, b.dataset.acaoVt); });
+  $$('[data-ver-oc]', lista).forEach((b) => { b.onclick = () => selecionar(b.dataset.verOc); });
+  $$('[data-filtro-vt]', lista).forEach((b) => {
+    b.onclick = () => { E.filtroViatura = E.filtroViatura === b.dataset.filtroVt ? null : b.dataset.filtroVt; renderLista(); };
+  });
+  const bc = $('#btn-cadastrar-vt');
+  if (bc) bc.onclick = abrirCadastroViatura;
 }
 
-async function alternarViatura(id) {
+async function acaoViatura(id, acao) {
   const v = porId(E.viaturas)[id];
   try {
-    if (v.situacao === 'disponivel') {
+    if (acao === 'indisponivel') {
       const motivo = await dialogo({ titulo: `${v.prefixo} indisponível`, opcoes: MOTIVOS_INDISPONIVEL, campo: 'Observação (opcional)', confirmar: 'Marcar indisponível' });
       if (!motivo) return;
       await rpc('definir_situacao_viatura', { p_viatura_id: id, p_situacao: 'indisponivel', p_motivo: motivo, p_client_id: novoClientId() });
-    } else {
+    } else if (acao === 'disponivel') {
       await rpc('definir_situacao_viatura', { p_viatura_id: id, p_situacao: 'disponivel', p_motivo: null, p_client_id: novoClientId() });
+    } else if (acao === 'servico') {
+      await rpc('colocar_em_servico', { p_viatura_id: id, p_client_id: novoClientId() });
+    } else if (acao === 'retirar') {
+      if (!await dialogo({ titulo: `Tirar ${v.prefixo} de serviço?`, texto: 'O turno é encerrado e a viatura não pode ser despachada até voltar ao serviço.', confirmar: 'Tirar de serviço' })) return;
+      await rpc('retirar_de_servico', { p_viatura_id: id, p_motivo: null, p_client_id: novoClientId() });
     }
-    aviso('Situação da viatura atualizada.', 'ok');
+    aviso(`${v.prefixo}: situação atualizada.`, 'ok');
     await recarregar();
   } catch (e) { avisoErro(e); }
 }
@@ -263,6 +359,11 @@ function renderMapa() {
     const oc = porId(E.ocorrencias)[E.selecionada];
     const p = posicaoViatura(porId(E.viaturas)[dSel.viatura_id]);
     if (oc && p) L.polyline([[p.lat, p.lng], [oc.lat, oc.lng]], { color: '#1565c0', dashArray: '6 8', weight: 3 }).addTo(camadaLigacao);
+    const qap = eventoAceite();
+    if (oc && qap && qap.lat != null) {
+      L.circleMarker([qap.lat, qap.lng], { radius: 7, color: '#fff', weight: 2, fillColor: '#2e7d32', fillOpacity: 1 })
+        .bindTooltip(`QAP ${hora(qap.em)}`, { permanent: true, direction: 'top', offset: [0, -6] }).addTo(camadaLigacao);
+    }
     if (oc && oc.hospital_id && ['transportando', 'no_hospital'].includes(oc.situacao)) {
       const h = porId(E.hospitais)[oc.hospital_id];
       if (h && h.lat != null) L.polyline([[oc.lat, oc.lng], [h.lat, h.lng]], { color: '#00838f', dashArray: '4 6', weight: 3 }).addTo(camadaLigacao);
@@ -343,34 +444,59 @@ async function enderecoDe(lat, lng) {
 }
 
 // ------------------------------------------------------------------ nova ocorrência
+function popupNovoPonto() {
+  const end = E.novoPonto?.endereco;
+  return `<div style="min-width:230px">
+    <b>${esc(end || 'Local marcado')}</b><br><small class="suave">Arraste a gota para corrigir o ponto.</small>
+    <div style="display:flex;gap:.4rem;margin-top:.6rem;flex-wrap:wrap">
+      <button class="botao pequeno" data-popup="rapida">⚡ Ocorrência rápida</button>
+      <button class="botao secundario pequeno" data-popup="completa">Completa</button>
+    </div></div>`;
+}
+
+// Botões do balão da gota (delegação: o conteúdo do balão é redesenhado quando o endereço chega)
+document.addEventListener('click', (ev) => {
+  const b = ev.target.closest('[data-popup]');
+  if (!b) return;
+  mapa.closePopup();
+  if (b.dataset.popup === 'rapida') abrirFormularioRapido();
+  else { E.atendimentoIniciadoEm = E.atendimentoIniciadoEm || new Date().toISOString(); abrirFormulario(); }
+});
+
+const emFormulario = () => E.modo === 'nova' || E.modo === 'rapida';
+
 function definirNovoPonto(lat, lng, endereco) {
   E.novoPonto = { lat, lng, endereco };
   if (!marcadorNovo) {
     marcadorNovo = L.marker([lat, lng], { icon: iconeNovoPonto(), draggable: true, zIndexOffset: 2000 }).addTo(mapa);
-    marcadorNovo.bindTooltip('Arraste para corrigir o local');
+    marcadorNovo.bindPopup(popupNovoPonto(), { offset: [0, -40], autoPan: true });
     marcadorNovo.on('dragend', async () => {
       const p = marcadorNovo.getLatLng();
       E.novoPonto = { ...E.novoPonto, lat: p.lat, lng: p.lng };
       atualizarCamposPonto();
+      if (!emFormulario()) marcadorNovo.openPopup();
       const end = await enderecoDe(p.lat, p.lng);
-      if (end) { E.novoPonto.endereco = end; atualizarCamposPonto(true); }
+      if (end && E.novoPonto) { E.novoPonto.endereco = end; atualizarCamposPonto(true); }
     });
   } else {
     marcadorNovo.setLatLng([lat, lng]);
   }
+  marcadorNovo.setPopupContent(popupNovoPonto());
   mapa.flyTo([lat, lng], Math.max(mapa.getZoom(), 16));
-  if (E.modo !== 'nova') abrirFormulario();
-  else atualizarCamposPonto(Boolean(endereco));
+  if (emFormulario()) atualizarCamposPonto(Boolean(endereco));
+  else setTimeout(() => marcadorNovo && marcadorNovo.openPopup(), 350);
   if (!endereco) {
     enderecoDe(lat, lng).then((end) => { if (end && E.novoPonto) { E.novoPonto.endereco = end; atualizarCamposPonto(true); } });
   }
 }
 
 function atualizarCamposPonto(trocarEndereco = false) {
+  if (marcadorNovo) marcadorNovo.setPopupContent(popupNovoPonto());
   const f = $('#form-ocorrencia');
   if (!f || !E.novoPonto) return;
   f.querySelector('[data-coord]').textContent = `${E.novoPonto.lat.toFixed(6)}, ${E.novoPonto.lng.toFixed(6)}`;
   if (trocarEndereco && E.novoPonto.endereco) f.endereco.value = E.novoPonto.endereco;
+  if (E.modo === 'rapida') desenharEscolhaViatura();
 }
 
 function removerNovoPonto() {
@@ -386,46 +512,153 @@ function abrirPainel(titulo, html) {
 
 function fecharPainel() {
   $('#painel').classList.add('oculto');
-  if (E.modo === 'nova') { removerNovoPonto(); E.atendimentoIniciadoEm = null; }
+  if (emFormulario()) { removerNovoPonto(); E.atendimentoIniciadoEm = null; }
   E.modo = null;
   E.selecionada = null;
   renderizar();
 }
 $('#painel-fechar').onclick = fecharPainel;
 
+const htmlCoord = () => (E.novoPonto ? `${E.novoPonto.lat.toFixed(6)}, ${E.novoPonto.lng.toFixed(6)}` : 'busque o endereço no topo ou clique com o botão direito no mapa');
+const htmlPrioridades = () => `<div class="prioridades">
+  ${Object.entries(PRIORIDADES).map(([k, p]) => `<label class="p-${k}"><input type="radio" name="prioridade" value="${k}" ${k === 'amarelo' ? 'checked' : ''}><span>${p.rotulo}</span></label>`).join('')}
+</div>`;
+const opcoesNatureza = () => E.naturezas.map((n) => `<option value="${n.id}" data-prioridade="${n.prioridade_padrao}">${esc(n.nome)}</option>`).join('');
+
+function ligarNatureza(f) {
+  f.natureza.onchange = () => {
+    const p = f.natureza.selectedOptions[0]?.dataset.prioridade;
+    if (p) f.querySelector(`[name=prioridade][value=${p}]`).checked = true;
+  };
+}
+
+// ---------- ocorrência rápida: o básico e já despacha
+function abrirFormularioRapido() {
+  E.modo = 'rapida';
+  E.selecionada = null;
+  E.atendimentoIniciadoEm = E.atendimentoIniciadoEm || new Date().toISOString();
+  E.clientIdForm = novoClientId();
+  abrirPainel('⚡ Ocorrência rápida', `
+    <form id="form-ocorrencia" autocomplete="off">
+      <label>Endereço<textarea name="endereco" rows="2" required>${esc(E.novoPonto?.endereco || '')}</textarea></label>
+      <small class="suave">📍 <span data-coord>${htmlCoord()}</span></small>
+      <label style="margin-top:.6rem">O que aconteceu<textarea name="descricao" rows="2" required placeholder="ex.: queda de moto, vítima consciente"></textarea></label>
+      <label>Natureza <small>(opcional)</small><select name="natureza"><option value="">— não informar —</option>${opcoesNatureza()}</select></label>
+      <div class="suave" style="font-size:.85rem">Prioridade</div>
+      ${htmlPrioridades()}
+      <label>Telefone do solicitante <small>(opcional)</small><input name="telefone" type="tel" inputmode="tel"></label>
+      <div class="suave" style="font-size:.85rem;margin-bottom:.3rem">Despachar para</div>
+      <div id="escolha-viatura" class="bloco" style="padding:.5rem .7rem"></div>
+      <button class="botao" type="submit" style="width:100%" id="btn-criar-rapida">Criar e despachar</button>
+    </form>`);
+  const f = $('#form-ocorrencia');
+  ligarNatureza(f);
+  f.onsubmit = criarOcorrenciaRapida;
+  desenharEscolhaViatura();
+  setTimeout(() => (E.novoPonto ? f.descricao : campoBusca).focus(), 50);
+  renderMapa();
+}
+
+function desenharEscolhaViatura() {
+  const caixa = $('#escolha-viatura');
+  if (!caixa) return;
+  const marcada = caixa.querySelector('[name=viatura]:checked')?.value;
+  const ponto = E.novoPonto ? { lat: E.novoPonto.lat, lng: E.novoPonto.lng } : null;
+  const disponiveis = sugerirViaturas(E.viaturas, ponto, E.bases);
+  const fora = E.viaturas.filter((v) => v.situacao === 'fora_de_servico');
+  const linha = (valor, titulo, sub, extra = '') => `<label style="display:flex;gap:.5rem;align-items:flex-start;margin:.35rem 0;color:var(--texto)">
+    <input type="radio" name="viatura" value="${valor}" ${extra} style="width:auto;margin-top:.25rem"><span><b>${titulo}</b>${sub ? `<br><small class="suave">${sub}</small>` : ''}</span></label>`;
+  let html = disponiveis.map((v) => linha(v.id, esc(v.prefixo) + ` <small>${esc(v.tipo)}</small>`,
+    `${ponto ? formatarDistancia(v.distancia_km) + (v.origem?.fonte === 'base' ? ' (da base)' : '') : 'disponível'}${semGuarnicaoNoApp(v) ? ' · ⚠ ninguém da guarnição no app (avise por rádio)' : ''}`)).join('');
+  if (fora.length) {
+    html += `<div class="suave" style="font-size:.8rem;margin-top:.5rem">Fora de serviço (coloca em serviço e despacha):</div>`
+      + fora.map((v) => linha(v.id, esc(v.prefixo) + ` <small>${esc(v.tipo)}</small>`, 'fora de serviço', 'data-fora="1"')).join('');
+  }
+  html += linha('', 'Só criar — despachar depois', '');
+  if (!E.viaturas.length) html = '<p class="suave" style="margin:.3rem 0">Nenhuma viatura cadastrada. ' + (perfil.papel === 'gestor' ? 'Cadastre na aba <b>Viaturas</b> da lateral.' : 'Peça ao gestor.') + '</p>' + linha('', 'Só criar', '', 'checked');
+  caixa.innerHTML = html;
+  const alvo = (marcada !== undefined && caixa.querySelector(`[name=viatura][value="${marcada}"]`)) || caixa.querySelector('[name=viatura]');
+  if (alvo) alvo.checked = true;
+  const atualizarBotao = () => {
+    const b = $('#btn-criar-rapida');
+    if (b) b.textContent = caixa.querySelector('[name=viatura]:checked')?.value ? 'Criar e despachar' : 'Criar ocorrência';
+  };
+  caixa.onchange = atualizarBotao;
+  atualizarBotao();
+}
+
+async function criarOcorrenciaRapida(ev) {
+  ev.preventDefault();
+  const f = ev.target;
+  if (!E.novoPonto) { aviso('Marque o local: busque o endereço no topo ou clique com o botão direito no mapa.', 'alerta'); campoBusca.focus(); return; }
+  const escolha = f.querySelector('[name=viatura]:checked');
+  const viaturaId = escolha?.value || null;
+  const botao = f.querySelector('button[type=submit]');
+  botao.disabled = true;
+  let criada = null;
+  try {
+    criada = await rpc('criar_ocorrencia', {
+      p_endereco: f.endereco.value.trim(),
+      p_lat: E.novoPonto.lat,
+      p_lng: E.novoPonto.lng,
+      p_natureza_id: f.natureza.value || null,
+      p_prioridade: f.prioridade.value,
+      p_n_vitimas: 1,
+      p_descricao: f.descricao.value,
+      p_solicitante_telefone: f.telefone.value,
+      p_atendimento_iniciado_em: E.atendimentoIniciadoEm,
+      p_client_id: E.clientIdForm,
+    });
+    if (viaturaId) {
+      if (escolha.dataset.fora) await rpc('colocar_em_servico', { p_viatura_id: viaturaId, p_client_id: novoClientId() });
+      await rpc('despachar', { p_ocorrencia_id: criada.ocorrencia_id, p_viatura_id: viaturaId, p_client_id: novoClientId() });
+      aviso(`Ocorrência ${criada.numero} criada e despachada para ${porId(E.viaturas)[viaturaId]?.prefixo}. Aguardando aceite.`, 'ok', 7000);
+    } else {
+      aviso(`Ocorrência ${criada.numero} criada. Despache pela fila.`, 'ok');
+    }
+  } catch (e) {
+    avisoErro(e);
+    if (criada) aviso(`A ocorrência ${criada.numero} foi criada, mas o despacho falhou. Despache pela fila.`, 'alerta', 9000);
+  } finally {
+    botao.disabled = false;
+  }
+  if (criada) {
+    removerNovoPonto();
+    E.atendimentoIniciadoEm = null;
+    campoBusca.value = '';
+    await recarregar();
+    selecionar(criada.ocorrencia_id);
+  }
+}
+
+// ---------- ocorrência completa
 function abrirFormulario() {
   E.modo = 'nova';
   E.selecionada = null;
   E.atendimentoIniciadoEm = E.atendimentoIniciadoEm || new Date().toISOString();
   E.clientIdForm = novoClientId();
-  const opcoesNatureza = E.naturezas.map((n) => `<option value="${n.id}" data-prioridade="${n.prioridade_padrao}">${esc(n.nome)}</option>`).join('');
-  abrirPainel('Nova ocorrência', `
+  abrirPainel('Nova ocorrência (completa)', `
     <form id="form-ocorrencia" autocomplete="off">
       <div class="linha">
         <label>Telefone do solicitante<input name="telefone" type="tel" inputmode="tel"></label>
         <label>Nome do solicitante<input name="nome"></label>
       </div>
       <label>Endereço<textarea name="endereco" rows="2" required>${esc(E.novoPonto?.endereco || '')}</textarea></label>
-      <small class="suave">📍 <span data-coord>${E.novoPonto ? `${E.novoPonto.lat.toFixed(6)}, ${E.novoPonto.lng.toFixed(6)}` : 'busque o endereço no topo ou clique com o botão direito no mapa'}</span></small>
+      <small class="suave">📍 <span data-coord>${htmlCoord()}</span></small>
       <label style="margin-top:.6rem">Ponto de referência<input name="referencia"></label>
-      <label>Natureza<select name="natureza" required><option value="">Escolha…</option>${opcoesNatureza}</select></label>
+      <label>Natureza<select name="natureza" required><option value="">Escolha…</option>${opcoesNatureza()}</select></label>
       <div class="suave" style="font-size:.85rem">Prioridade</div>
-      <div class="prioridades">
-        ${Object.entries(PRIORIDADES).map(([k, p]) => `<label class="p-${k}"><input type="radio" name="prioridade" value="${k}" ${k === 'amarelo' ? 'checked' : ''}><span>${p.rotulo}</span></label>`).join('')}
-      </div>
+      ${htmlPrioridades()}
       <div class="linha">
         <label>Nº de vítimas<input name="vitimas" type="number" min="0" value="1"></label>
         <span></span>
       </div>
       <label>Observações / relato<textarea name="descricao" rows="3"></textarea></label>
       <button class="botao" type="submit" style="width:100%">Criar ocorrência</button>
-      <p class="suave" style="font-size:.8rem">Atendimento iniciado às ${hora(E.atendimentoIniciadoEm)}.</p>
+      <p class="suave" style="font-size:.8rem">Atendimento iniciado às ${hora(E.atendimentoIniciadoEm)}. Depois de criar, escolha a viatura no painel.</p>
     </form>`);
   const f = $('#form-ocorrencia');
-  f.natureza.onchange = () => {
-    const p = f.natureza.selectedOptions[0]?.dataset.prioridade;
-    if (p) f.querySelector(`[name=prioridade][value=${p}]`).checked = true;
-  };
+  ligarNatureza(f);
   f.onsubmit = criarOcorrencia;
   setTimeout(() => (E.novoPonto ? f.telefone : campoBusca).focus(), 50);
   renderMapa();
@@ -465,12 +698,16 @@ async function criarOcorrencia(ev) {
   }
 }
 
-$('#btn-novo').onclick = () => { E.atendimentoIniciadoEm = new Date().toISOString(); removerNovoPonto(); abrirFormulario(); };
-document.addEventListener('keydown', (ev) => { if (ev.key === 'F2') { ev.preventDefault(); $('#btn-novo').click(); } });
+$('#btn-novo').onclick = () => { E.atendimentoIniciadoEm = new Date().toISOString(); abrirFormulario(); };
+$('#btn-rapida').onclick = () => { E.atendimentoIniciadoEm = new Date().toISOString(); abrirFormularioRapido(); };
+document.addEventListener('keydown', (ev) => {
+  if (ev.key === 'F2') { ev.preventDefault(); $('#btn-novo').click(); }
+  if (ev.key === 'F4') { ev.preventDefault(); $('#btn-rapida').click(); }
+});
 
 // ------------------------------------------------------------------ detalhe e despacho
 async function selecionar(id) {
-  if (E.modo === 'nova') removerNovoPonto();
+  if (emFormulario()) removerNovoPonto();
   E.modo = 'detalhe';
   E.selecionada = id;
   E.eventos = [];
@@ -515,6 +752,7 @@ function renderDetalhe() {
       ${pendente && seg > LIMITE_ACEITE ? `<div class="alerta-aceite">⚠ Sem aceite há <span class="cronometro" data-desde="${d.enviado_em}">${formatarDuracao(seg)}</span>. Contate por rádio ou redespache.</div>` : ''}
       <div>Despachada às ${hora(d.enviado_em)} ${d.aceito_em ? `· aceita às ${hora(d.aceito_em)}` : `· <b>aguardando aceite</b> (<span class="cronometro" data-desde="${d.enviado_em}">${formatarDuracao(seg)}</span>)`}</div>
       ${t && t.equipe?.length ? `<div class="suave" style="font-size:.85rem">👥 ${t.equipe.map((p) => esc(`${p.nome}${p.funcao ? ' (' + p.funcao + ')' : ''}`)).join(', ')}</div>` : ''}
+      ${htmlQap(oc, vt)}
       <div style="margin-top:.7rem"><small class="suave">Registrar via rádio (se a guarnição não conseguir tocar no app):</small>
       <div style="display:flex;flex-wrap:wrap;gap:.4rem;margin-top:.3rem">${botoesRadio(acao)}</div></div>
     </div>`;
@@ -536,9 +774,33 @@ function renderDetalhe() {
   if (oc.situacao === 'aberta') calcularRotas(oc);
 }
 
+// Posição do aparelho no momento do aceite (QAP) e a distância até o local e até a base
+function eventoAceite() {
+  return [...E.eventos].reverse().find((e) => e.tipo === 'aceita');
+}
+
+function htmlQap(oc, vt) {
+  const ev = eventoAceite();
+  if (!ev) return '';
+  if (ev.lat == null) return `<div class="suave" style="margin-top:.5rem">📍 Aceite (QAP) às ${hora(ev.em)} — o aparelho não informou a posição (GPS desligado ou negado).</div>`;
+  const base = porId(E.bases)[vt.base_id];
+  const dLocal = distanciaKm(ev, oc);
+  const dBase = base && base.lat != null ? distanciaKm(ev, base) : null;
+  return `<div style="margin-top:.5rem;padding:.5rem .6rem;border-radius:8px;background:rgba(46,125,50,.12)">
+    📍 <b>QAP às ${hora(ev.em)}</b>: a ${formatarDistancia(dLocal)} do local${dBase != null ? ` · ${dBase < 0.3 ? 'na base' : 'a ' + formatarDistancia(dBase) + ' da base'}` : ''}
+    <button class="botao secundario pequeno" data-ver-qap style="margin-left:.3rem">Ver no mapa</button></div>`;
+}
+
 function htmlSugestoes(oc) {
   const lista = sugerirViaturas(E.viaturas, { lat: oc.lat, lng: oc.lng }, E.bases);
-  if (!lista.length) return '<p class="suave">Nenhuma viatura disponível agora.</p>';
+  const fora = E.viaturas.filter((v) => v.situacao === 'fora_de_servico');
+  const htmlFora = fora.length ? `<div class="suave" style="font-size:.8rem;margin-top:.6rem">Fora de serviço:</div>` + fora.map((v) => `<div class="sugestao-viatura">
+      <span class="etiqueta" style="background:${SITUACOES_VIATURA.fora_de_servico.cor}">${esc(v.prefixo)}</span>
+      <div class="info"><small class="suave">${esc(v.tipo)} · fora de serviço</small></div>
+      <button class="botao secundario pequeno" data-despachar="${v.id}" data-fora="1">Pôr em serviço e despachar</button></div>`).join('') : '';
+  if (!lista.length) {
+    return (E.viaturas.length ? '<p class="suave">Nenhuma viatura disponível agora.</p>' : '<p class="suave">Nenhuma viatura cadastrada. Cadastre na aba <b>Viaturas</b> da lateral.</p>') + htmlFora;
+  }
   const comRota = lista.map((v) => ({ ...v, rota: E.rotas[`${oc.id}|${v.id}|${v.origem?.lat},${v.origem?.lng}`] }));
   comRota.sort((a, b) => (a.rota?.duracao_s ?? (a.distancia_km ?? 1e9) * 90) - (b.rota?.duracao_s ?? (b.distancia_km ?? 1e9) * 90));
   return comRota.map((v) => `<div class="sugestao-viatura">
@@ -546,7 +808,7 @@ function htmlSugestoes(oc) {
       <div class="info"><div>${esc(v.tipo)} · ${formatarDistancia(v.distancia_km)} ${v.origem?.fonte === 'base' ? '<small class="suave">(da base)</small>' : ''}</div>
         <small class="suave">${v.rota ? `rota ≈ ${formatarDuracao(v.rota.duracao_s)} (${formatarDistancia(v.rota.distancia_m / 1000)})` : (v.origem ? 'calculando rota…' : 'sem posição conhecida')}</small></div>
       <button class="botao azul pequeno" data-despachar="${v.id}">Despachar</button>
-    </div>`).join('');
+    </div>${semGuarnicaoNoApp(v) ? '<div class="suave" style="font-size:.78rem;margin:-.2rem 0 .3rem">⚠ ninguém da guarnição no app: avise por rádio</div>' : ''}`).join('') + htmlFora;
 }
 
 // Tempo de rota das 5 mais próximas em linha reta (OSRM). Só melhora a ordem; nunca despacha.
@@ -580,6 +842,7 @@ function ligarDespacho(oc) {
       if (!ok) return;
       b.disabled = true;
       try {
+        if (b.dataset.fora) await rpc('colocar_em_servico', { p_viatura_id: v.id, p_client_id: novoClientId() });
         await rpc('despachar', { p_ocorrencia_id: oc.id, p_viatura_id: v.id, p_client_id: novoClientId() });
         aviso(`${v.prefixo} despachada para ${oc.numero}.`, 'ok');
         await recarregar();
@@ -590,6 +853,11 @@ function ligarDespacho(oc) {
 
 function ligarAcoesDetalhe(oc, d) {
   ligarDespacho(oc);
+  const bq = $('[data-ver-qap]');
+  if (bq) bq.onclick = () => {
+    const ev = eventoAceite();
+    if (ev && ev.lat != null) mapa.fitBounds([[ev.lat, ev.lng], [oc.lat, oc.lng]], { padding: [80, 80], maxZoom: 17 });
+  };
   const btnCancelar = $('[data-acao=cancelar]');
   if (btnCancelar) {
     btnCancelar.onclick = async () => {
