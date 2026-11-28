@@ -4,7 +4,7 @@ import {
   exigirLogin, rpc, sair, $, $$, esc, aviso, avisoErro, hora, dataHora, segundosDesde, dialogo, bipe, liberarSom,
 } from './supa.js';
 import {
-  PRIORIDADES, SITUACOES_OCORRENCIA, SITUACOES_VIATURA, DESFECHOS, TIPOS_EVENTO, MOTIVOS_RECUSA, MOTIVOS_INDISPONIVEL,
+  PRIORIDADES, SITUACOES_OCORRENCIA, SITUACOES_VIATURA, DESFECHOS, TIPOS_EVENTO, MOTIVOS_RECUSA, MOTIVOS_INDISPONIVEL, MOTIVOS_CANCELAMENTO,
   TIPOS_VIATURA, ordenarFila, sugerirViaturas, distanciaKm, formatarDuracao, formatarDistancia, proximaAcaoGuarnicao, emAndamento, novoClientId,
 } from './regras.js';
 import { criarMapa, iconeViatura, iconeOcorrencia, iconeLugar, iconeNovoPonto, buscarRota } from './mapa.js';
@@ -175,7 +175,9 @@ function itemOcorrencia(o) {
       <div class="sub">${etiquetaSituacao(o.situacao)} ${vt ? `<b>${esc(vt.prefixo)}</b>` : ''} ${o.desfecho ? esc(DESFECHOS[o.desfecho]?.rotulo || '') : ''}</div>
     </div>
     <div class="direita">
-      ${encerrada ? `<small>${hora(o.encerrada_em)}</small>` : `<span class="cronometro" data-desde="${desde}">${formatarDuracao(segundosDesde(desde))}</span><small>${rotuloTempo}</small>`}
+      ${encerrada ? `<small>${hora(o.encerrada_em)}</small>${o.situacao === 'cancelada' ? `<small title="${esc(o.motivo_cancelamento || '')}">${esc((o.motivo_cancelamento || '').slice(0, 22))}</small>` : ''}`
+        : `<span class="cronometro" data-desde="${desde}">${formatarDuracao(segundosDesde(desde))}</span><small>${rotuloTempo}</small>
+           <button class="botao secundario pequeno botao-cancelar-item" data-cancelar="${o.id}" title="Cancelar ocorrência">Cancelar</button>`}
     </div>
   </div>`;
 }
@@ -304,7 +306,10 @@ function renderLista() {
   }
   lista.innerHTML = html;
 
-  $$('[data-id]', lista).forEach((el) => { el.onclick = () => selecionar(el.dataset.id); });
+  $$('[data-id]', lista).forEach((el) => {
+    el.onclick = (ev) => { if (!ev.target.closest('button')) selecionar(el.dataset.id); };
+  });
+  $$('[data-cancelar]', lista).forEach((b) => { b.onclick = () => cancelarOcorrencia(b.dataset.cancelar); });
   $$('[data-viatura]', lista).forEach((el) => {
     el.onclick = (ev) => {
       if (ev.target.closest('button')) return;
@@ -790,7 +795,10 @@ function renderDetalhe() {
   const pendente = d && !d.aceito_em;
   const seg = pendente ? segundosDesde(d.enviado_em) : 0;
 
-  let html = `<div class="ficha-resumo"><dl>
+  let html = emAndamento(oc.situacao)
+    ? `<div style="display:flex;justify-content:flex-end;margin:-.3rem 0 .6rem"><button class="botao perigo pequeno" data-acao="cancelar">✕ Cancelar ocorrência</button></div>`
+    : '';
+  html += `<div class="ficha-resumo"><dl>
     <dt>Situação</dt><dd>${etiquetaSituacao(oc.situacao)}</dd>
     <dt>Prioridade</dt><dd><span class="prioridade-bolinha" style="background:${PRIORIDADES[oc.prioridade]?.cor}"></span> ${PRIORIDADES[oc.prioridade]?.rotulo}</dd>
     <dt>Natureza</dt><dd>${esc(nomeNatureza(oc))}</dd>
@@ -821,7 +829,6 @@ function renderDetalhe() {
   }
 
   html += '<div style="display:flex;gap:.5rem;flex-wrap:wrap;margin-bottom:1rem">';
-  if (emAndamento(oc.situacao)) html += '<button class="botao perigo pequeno" data-acao="cancelar">Cancelar ocorrência</button>';
   html += `<a class="botao secundario pequeno" href="/ficha?id=${oc.id}" target="_blank" rel="noopener">Ficha / PDF</a></div>`;
 
   html += `<div class="bloco"><h3>Linha do tempo</h3><ul class="linha-tempo">${E.eventos.map((ev) => `<li>
@@ -921,17 +928,7 @@ function ligarAcoesDetalhe(oc, d) {
     if (ev && ev.lat != null) mapa.fitBounds([[ev.lat, ev.lng], [oc.lat, oc.lng]], { padding: [80, 80], maxZoom: 17 });
   };
   const btnCancelar = $('[data-acao=cancelar]');
-  if (btnCancelar) {
-    btnCancelar.onclick = async () => {
-      const motivo = await dialogo({ titulo: `Cancelar ${oc.numero}?`, texto: 'A ocorrência não é apagada: fica registrada como cancelada, com o motivo.', campo: 'Motivo do cancelamento', confirmar: 'Cancelar ocorrência', perigo: true });
-      if (!motivo) return;
-      try {
-        await rpc('cancelar_ocorrencia', { p_ocorrencia_id: oc.id, p_motivo: motivo, p_client_id: novoClientId() });
-        aviso('Ocorrência cancelada.', 'ok');
-        await recarregar();
-      } catch (e) { avisoErro(e); }
-    };
-  }
+  if (btnCancelar) btnCancelar.onclick = () => cancelarOcorrencia(oc.id);
   $$('[data-radio]').forEach((b) => {
     b.onclick = async () => {
       try {
@@ -957,6 +954,27 @@ function ligarAcoesDetalhe(oc, d) {
       } catch (e) { avisoErro(e); }
     };
   });
+}
+
+async function cancelarOcorrencia(id) {
+  const oc = porId(E.ocorrencias)[id];
+  if (!oc) return;
+  const d = despachoAtivoDe(id);
+  const vt = d && porId(E.viaturas)[d.viatura_id];
+  const motivo = await dialogo({
+    titulo: `Cancelar ${oc.numero}?`,
+    texto: `${nomeNatureza(oc)} — ${oc.endereco}.${vt ? ` A viatura ${vt.prefixo} é liberada e avisada no app.` : ''} A ocorrência não é apagada: fica registrada como cancelada, com o motivo.`,
+    opcoes: MOTIVOS_CANCELAMENTO,
+    campo: 'Observação (obrigatória se escolher “Outro”)',
+    confirmar: 'Cancelar ocorrência',
+    perigo: true,
+  });
+  if (!motivo) return;
+  try {
+    await rpc('cancelar_ocorrencia', { p_ocorrencia_id: id, p_motivo: motivo, p_client_id: novoClientId() });
+    aviso(`Ocorrência ${oc.numero} cancelada${vt ? `; ${vt.prefixo} disponível` : ''}.`, 'ok');
+    await recarregar();
+  } catch (e) { avisoErro(e); }
 }
 
 function dialogoDesfecho(oc) {

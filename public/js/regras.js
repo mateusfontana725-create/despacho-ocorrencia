@@ -63,6 +63,16 @@ export const MOTIVOS_RECUSA = [
   'Outro',
 ];
 
+export const MOTIVOS_CANCELAMENTO = [
+  'Solicitante cancelou',
+  'Vítima removida por terceiros',
+  'Vítima já atendida por outra equipe',
+  'Ocorrência duplicada',
+  'Trote',
+  'Endereço não localizado',
+  'Outro',
+];
+
 export const MOTIVOS_INDISPONIVEL = ['Manutenção', 'Abastecimento', 'Limpeza / desinfecção', 'Reposição de material', 'Outro'];
 
 export const TIPOS_EVENTO = {

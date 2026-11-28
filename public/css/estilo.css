@@ -285,6 +285,10 @@ tbody tr.clicavel:hover { background: rgba(127, 127, 127, .08); }
 .selo-ok { background: #e8f5e9; color: #2e7d32; }
 .dica-busca { padding: .5rem .8rem; font-size: .8rem; color: var(--suave); border-top: 1px solid var(--borda); }
 
+/* botão Cancelar dentro do item da fila */
+.botao-cancelar-item { padding: .1rem .45rem; font-size: .75rem; color: #c62828; border-color: rgba(198, 40, 40, .4); }
+.botao-cancelar-item:hover { background: rgba(198, 40, 40, .1); }
+
 /* controles extras do mapa */
 .controle-mapa { display: flex; flex-direction: column; }
 .controle-mapa button { width: 34px; height: 34px; border: 0; background: #fff; color: #222; font-size: 17px; cursor: pointer; border-bottom: 1px solid #ccc; }

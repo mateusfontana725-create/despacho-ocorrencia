@@ -13,6 +13,8 @@ Aplicativo de **despacho de ambulâncias e viaturas** do COBOM: a central cadast
 5. Registra o desfecho: encaminhado ao hospital, atendido no local, recusou atendimento, óbito, sem vítima no local, trote ou cancelado.
 6. Se encaminhou: toca em **Cheguei no hospital** e depois em **Liberado**. A viatura volta a ficar disponível.
 
+**Cancelamento:** a central cancela a qualquer momento antes do encerramento (botão **Cancelar** na fila ou **✕ Cancelar ocorrência** no painel), escolhendo um motivo. A guarnição também pode informar o cancelamento enquanto está a caminho ("Ocorrência cancelada — avisar a central"). A viatura volta a ficar disponível e a ocorrência fica registrada como cancelada, com o motivo; nada é apagado.
+
 Sem internet, cada toque vai para uma fila no aparelho, com a hora real do toque, e é enviado em ordem quando a rede volta. O banco ignora toques repetidos (pelo `client_id`).
 
 ## Telas
@@ -136,7 +138,7 @@ npm run dev     # servidor local em http://localhost:3000 (lê o .env; veja .env
 
 ### Atualizar um banco que já existe
 
-Se você já rodou o `schema.sql` antes, rode no SQL Editor só a migração nova (ex.: `supabase/migracoes/003_ocorrencia_rapida_e_viaturas.sql`) ou o `schema.sql` inteiro de novo. Os dois caminhos funcionam e não apagam dados.
+Se você já rodou o `schema.sql` antes, rode no SQL Editor só as migrações novas, em ordem (ex.: `003_ocorrencia_rapida_e_viaturas.sql`, `004_cancelamento.sql`) ou o `schema.sql` inteiro de novo. Os dois caminhos funcionam e não apagam dados.
 
 Para mudar o banco, crie `supabase/migracoes/003_….sql` (idempotente), rode `npm run schema` e rode o novo trecho no SQL Editor.
 

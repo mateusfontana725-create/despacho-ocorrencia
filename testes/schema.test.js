@@ -308,3 +308,25 @@ test('atualização: banco com o schema antigo recebe o schema novo sem erro', a
   assert.equal(r.rows[0].n, 1);
   await outro.close();
 });
+
+test('cancelamento: guarnição a caminho cancela a própria; outra guarnição não; central sempre', async () => {
+  // v2 está com turno aberto pela guarnição 2
+  const c = await rpc(U.atendente, `select public.criar_ocorrencia(p_endereco => 'Rua Cancela, 9', p_lat => -25.4, p_lng => -49.2, p_client_id => $1)`, [cid()]);
+  const d = await rpc(U.atendente, 'select public.despachar($1, $2, $3)', [c.ocorrencia_id, ids.v2, cid()]);
+  await rpc(U.guarnicao2, 'select public.responder_despacho($1, true, null, $2)', [d.despacho_id, cid()]);
+  assert.match(await erroDe(rpc(U.guarnicao1, `select public.cancelar_ocorrencia($1, 'x', $2)`, [c.ocorrencia_id, cid()])), /E_VIATURA_NAO_E_SUA/);
+  const cidCanc = cid();
+  await rpc(U.guarnicao2, `select public.cancelar_ocorrencia($1, 'Solicitante cancelou', $2, now(), -25.41, -49.21)`, [c.ocorrencia_id, cidCanc]);
+  const rep = await rpc(U.guarnicao2, `select public.cancelar_ocorrencia($1, 'Solicitante cancelou', $2)`, [c.ocorrencia_id, cidCanc]);
+  assert.equal(rep.duplicado, true);
+  const o = await db.query('select situacao, desfecho, motivo_cancelamento from public.ocorrencias where id = $1', [c.ocorrencia_id]);
+  assert.deepEqual(o.rows[0], { situacao: 'cancelada', desfecho: 'cancelado', motivo_cancelamento: 'Solicitante cancelou' });
+  assert.equal((await db.query('select situacao from public.viaturas where id = $1', [ids.v2])).rows[0].situacao, 'disponivel');
+
+  // guarnição não cancela ocorrência que já está no local (lá usa o desfecho) nem a aberta
+  const c2 = await rpc(U.atendente, `select public.criar_ocorrencia(p_endereco => 'Rua Aberta, 1', p_lat => -25.4, p_lng => -49.2, p_client_id => $1)`, [cid()]);
+  assert.match(await erroDe(rpc(U.guarnicao2, `select public.cancelar_ocorrencia($1, 'x', $2)`, [c2.ocorrencia_id, cid()])), /E_VIATURA_NAO_E_SUA/);
+  await rpc(U.atendente, `select public.cancelar_ocorrencia($1, 'Trote', $2)`, [c2.ocorrencia_id, cid()]);
+  assert.match(await erroDe(rpc(U.atendente, `select public.cancelar_ocorrencia($1, 'de novo', $2)`, [c2.ocorrencia_id, cid()])), /E_PASSAGEM_NAO_PERMITIDA/);
+  assert.equal((await db.query(`select count(*)::int n from pg_proc where proname = 'cancelar_ocorrencia'`)).rows[0].n, 1);
+});

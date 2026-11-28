@@ -6,7 +6,7 @@ import {
   exigirLogin, rpc, sair, $, $$, esc, aviso, avisoErro, hora, dialogo, bipe, liberarSom, posicaoAtual, registrarServiceWorker,
 } from './supa.js';
 import {
-  PRIORIDADES, SITUACOES_VIATURA, DESFECHOS, MOTIVOS_RECUSA, MOTIVOS_INDISPONIVEL, proximaSituacao, distanciaKm,
+  PRIORIDADES, SITUACOES_VIATURA, DESFECHOS, MOTIVOS_RECUSA, MOTIVOS_INDISPONIVEL, MOTIVOS_CANCELAMENTO, proximaSituacao, distanciaKm,
   formatarDistancia, formatarDuracao, novoClientId, linkGoogleMaps, linkWaze,
 } from './regras.js';
 import { FilaOffline } from './fila.js';
@@ -28,6 +28,7 @@ let chaveTela = '';
 let mapaG = null;
 let somChamado = null;
 let despachoAnterior = S.despacho?.id || null;
+const canceladasAqui = new Set(); // ocorrências que esta guarnição mesma cancelou (não avisar como 'cancelada pela central')
 
 function carregarEstadoLocal() {
   try { return JSON.parse(localStorage.getItem(CHAVE_ESTADO) || 'null'); } catch { return null; }
@@ -84,7 +85,7 @@ function estadoExibido() {
       if (nova) {
         e.ocorrencia.situacao = nova;
         if (ef.hospital) e.ocorrencia.hospital_id = ef.hospital;
-        if (nova === 'encerrada') {
+        if (nova === 'encerrada' || nova === 'cancelada') {
           e.despacho = null; e.ocorrencia = null;
           if (e.viatura) e.viatura.situacao = 'disponivel';
         }
@@ -157,7 +158,7 @@ async function verificarMudancas() {
   if (!atual && despachoAnterior && fila.tamanho === 0) {
     const r = await sb.from('despachos').select('ocorrencia_id, recusado_em, ocorrencias(numero, situacao)').eq('id', despachoAnterior).maybeSingle();
     const oc = r.data?.ocorrencias;
-    if (oc && oc.situacao === 'cancelada') aviso(`A central CANCELOU a ocorrência ${oc.numero}. Viatura disponível.`, 'alerta', 10000);
+    if (oc && oc.situacao === 'cancelada' && !canceladasAqui.has(r.data.ocorrencia_id)) aviso(`A central CANCELOU a ocorrência ${oc.numero}. Viatura disponível.`, 'alerta', 10000);
   }
   despachoAnterior = atual;
 }
@@ -387,11 +388,21 @@ function telaDeslocamento(e, alvo) {
       <a class="botao azul" href="${linkGoogleMaps(destino.lat, destino.lng)}" target="_blank" rel="noopener">Abrir no Google Maps</a>
       <a class="botao azul" href="${linkWaze(destino.lat, destino.lng)}" target="_blank" rel="noopener">Abrir no Waze</a></div>` : ''}
     <button class="botao gigante ${local ? '' : 'verde'}" id="btn-chegada" style="margin-bottom:1rem">${local ? 'CHEGUEI NO LOCAL' : 'CHEGUEI NO HOSPITAL'}</button>
+    ${local ? '<button class="botao secundario" id="btn-cancelada" style="width:100%;margin-bottom:1rem">Ocorrência cancelada (avisar a central)</button>' : ''}
     ${blocoDetalhes(oc)}</div></div>`;
   $('#btn-chegada').onclick = async () => {
     if (!await dialogo({ titulo: local ? 'Confirmar chegada no local?' : 'Confirmar chegada no hospital?', confirmar: 'Confirmar' })) return;
     const evento = local ? 'no_local' : 'no_hospital';
     tocar({ rpcNome: 'registrar_evento', args: { p_ocorrencia_id: oc.id, p_tipo: evento }, efeito: { tipo: 'evento', evento }, descricao: local ? 'Cheguei no local' : 'Cheguei no hospital' });
+  };
+  const bc = $('#btn-cancelada');
+  if (bc) bc.onclick = async () => {
+    const motivo = await dialogo({ titulo: 'Ocorrência cancelada?', texto: 'Use quando o cancelamento chegar a você no caminho (ex.: o solicitante avisou). A viatura volta a ficar disponível e a central é avisada.',
+      opcoes: MOTIVOS_CANCELAMENTO, campo: 'Observação', confirmar: 'Cancelar ocorrência', perigo: true });
+    if (!motivo) return;
+    canceladasAqui.add(oc.id);
+    tocar({ rpcNome: 'cancelar_ocorrencia', args: { p_ocorrencia_id: oc.id, p_motivo: motivo },
+      efeito: { tipo: 'evento', evento: 'cancelada' }, descricao: 'Cancelada no deslocamento' });
   };
   if (destino) desenharMapaRota(destino, oc);
 }
