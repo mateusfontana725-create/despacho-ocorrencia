@@ -275,7 +275,7 @@ function renderIndicadores(linhas, recusas) {
       <div class="cartao-numero"><div class="valor">${formatarDuracao(percentil(linhas.map((l) => l.seg_resposta_total), 90))}</div><div class="rotulo">tempo-resposta (P90)</div></div>
       <div class="cartao-numero"><div class="valor">${atrasadas.length}</div><div class="rotulo">com toque enviado atrasado (sem internet)</div></div>
     </div>
-    <div class="grade-gestao" style="grid-template-columns:1fr 1fr">
+    <div class="grade-2">
       <div class="bloco"><h3>Tempos</h3><div class="tabela-rolagem"><table><thead><tr><th>Indicador</th><th>Média</th><th>P90</th><th>Nº</th></tr></thead><tbody>${tempos}</tbody></table></div>
         <small class="suave">Todos os tempos saem dos eventos registrados (nada digitado à mão).</small></div>
       <div>

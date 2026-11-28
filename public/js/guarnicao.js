@@ -382,12 +382,12 @@ function telaDeslocamento(e, alvo) {
     <div class="situacao-grande" style="background:${local ? '#1565c0' : '#00838f'}">${local ? 'A CAMINHO DO LOCAL' : 'TRANSPORTANDO'}
       <div style="font-size:1rem;font-weight:500">${esc(destino?.nome || (local ? oc.endereco : 'Hospital sem coordenada cadastrada'))}</div>
       <div style="font-size:.95rem;font-weight:500" id="info-rota"></div></div>
-    <div class="mapa-guarnicao" id="mapa-g"></div>
+    <div class="duas-colunas"><div><div class="mapa-guarnicao" id="mapa-g"></div></div><div>
     ${destino ? `<div class="grade-botoes" style="margin-bottom:1rem">
       <a class="botao azul" href="${linkGoogleMaps(destino.lat, destino.lng)}" target="_blank" rel="noopener">Abrir no Google Maps</a>
       <a class="botao azul" href="${linkWaze(destino.lat, destino.lng)}" target="_blank" rel="noopener">Abrir no Waze</a></div>` : ''}
     <button class="botao gigante ${local ? '' : 'verde'}" id="btn-chegada" style="margin-bottom:1rem">${local ? 'CHEGUEI NO LOCAL' : 'CHEGUEI NO HOSPITAL'}</button>
-    ${blocoDetalhes(oc)}`;
+    ${blocoDetalhes(oc)}</div></div>`;
   $('#btn-chegada').onclick = async () => {
     if (!await dialogo({ titulo: local ? 'Confirmar chegada no local?' : 'Confirmar chegada no hospital?', confirmar: 'Confirmar' })) return;
     const evento = local ? 'no_local' : 'no_hospital';
@@ -426,6 +426,7 @@ function telaDesfecho(e) {
     .sort((a, b) => (a.km ?? 1e9) - (b.km ?? 1e9));
   tela.innerHTML = `
     <div class="situacao-grande" style="background:#6a1b9a">NO LOCAL</div>
+    <div class="duas-colunas"><div>
     <form class="cartao" id="form-desfecho">
       <h2>Desfecho</h2>
       <div class="lista-desfechos">
@@ -436,8 +437,8 @@ function telaDesfecho(e) {
       </select></label>
       <label>Observação<textarea name="observacao" rows="2"></textarea></label>
       <button class="botao gigante" type="submit">Registrar desfecho</button>
-    </form>
-    ${blocoDetalhes(oc)}`;
+    </form></div><div>
+    ${blocoDetalhes(oc)}</div></div>`;
   const f = $('#form-desfecho');
   $$('[name=desfecho]', f).forEach((r) => {
     r.onchange = () => {

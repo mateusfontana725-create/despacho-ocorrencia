@@ -12,7 +12,48 @@ export function criarMapa(elemento, centro, zoom = 12) {
     maxZoom: 19, attribution: 'Imagens &copy; Esri',
   });
   L.control.layers({ Ruas: ruas, 'Satélite': satelite }, null, { position: 'topright' }).addTo(mapa);
+  L.control.scale({ imperial: false, position: 'bottomleft' }).addTo(mapa);
+  adicionarControles(mapa, centro, zoom);
   return mapa;
+}
+
+// Botões: voltar ao centro do COBOM, ir para a minha posição, tela cheia
+function adicionarControles(mapa, centro, zoom) {
+  const Controle = L.Control.extend({
+    options: { position: 'topleft' },
+    onAdd() {
+      const div = L.DomUtil.create('div', 'leaflet-bar controle-mapa');
+      div.innerHTML = `<button type="button" title="Voltar à área do COBOM" data-c="centro">🏠</button>
+        <button type="button" title="Minha posição" data-c="eu">📍</button>
+        <button type="button" title="Tela cheia" data-c="cheia">⛶</button>`;
+      L.DomEvent.disableClickPropagation(div);
+      div.addEventListener('click', (ev) => {
+        const b = ev.target.closest('button');
+        if (!b) return;
+        if (b.dataset.c === 'centro') mapa.flyTo([centro.lat, centro.lng], zoom);
+        if (b.dataset.c === 'eu') {
+          navigator.geolocation?.getCurrentPosition(
+            (p) => mapa.flyTo([p.coords.latitude, p.coords.longitude], 16),
+            () => alert('Não foi possível obter sua posição (permita a localização no navegador).'),
+            { enableHighAccuracy: true, timeout: 8000 },
+          );
+        }
+        if (b.dataset.c === 'cheia') {
+          const el = mapa.getContainer();
+          if (document.fullscreenElement) document.exitFullscreen();
+          else el.requestFullscreen?.().catch(() => {});
+        }
+      });
+      return div;
+    },
+  });
+  new Controle().addTo(mapa);
+  // Mantém o mapa do tamanho certo quando a tela/painel muda de tamanho
+  if ('ResizeObserver' in window) {
+    const obs = new ResizeObserver(() => { try { if (mapa._loaded && mapa._mapPane) mapa.invalidateSize(); } catch { /* mapa removido */ } });
+    obs.observe(mapa.getContainer());
+    mapa.on('unload', () => obs.disconnect());
+  }
 }
 
 export function iconeViatura(prefixo, situacao, destaque = false) {

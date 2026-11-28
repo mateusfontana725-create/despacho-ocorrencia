@@ -126,6 +126,26 @@ sb.channel('central')
 setInterval(() => recarregar().catch(() => {}), 30000); // reserva, caso o tempo real caia
 
 // ------------------------------------------------------------------ lista lateral
+// Celular: mostra mapa OU lista (menu de baixo). No computador as duas aparecem juntas.
+const telaCentral = $('.central');
+const ehCelular = () => window.matchMedia('(max-width: 680px)').matches;
+function definirVista(v) {
+  if (v === 'mapa') {
+    telaCentral.dataset.vista = 'mapa';
+  } else {
+    telaCentral.dataset.vista = v;
+    E.aba = v;
+    $$('.abas button').forEach((x) => x.classList.toggle('ativa', x.dataset.aba === v));
+    renderLista();
+  }
+  $$('.nav-movel button').forEach((b) => b.classList.toggle('ativa', b.dataset.vista === v));
+  setTimeout(() => mapa.invalidateSize(), 60);
+}
+$$('.nav-movel button').forEach((b) => { b.onclick = () => definirVista(b.dataset.vista); });
+$('#painel-expandir').onclick = () => {
+  document.body.classList.toggle('painel-expandido', $('#painel').classList.toggle('expandido'));
+};
+
 $$('.abas button').forEach((b) => {
   b.onclick = () => {
     E.aba = b.dataset.aba;
@@ -266,6 +286,8 @@ function renderLista() {
   contFila.textContent = ativas.length;
   contFila.classList.toggle('alerta', abertas.length > 0 || pendentesAlerta.length > 0);
   $('#cont-viaturas').textContent = E.viaturas.filter((v) => v.situacao === 'disponivel').length;
+  $('#cont-fila-m').textContent = ativas.length;
+  $('#cont-viaturas-m').textContent = E.viaturas.filter((v) => v.situacao === 'disponivel').length;
 
   let html = '';
   if (E.aba === 'fila') {
@@ -288,7 +310,7 @@ function renderLista() {
       if (ev.target.closest('button')) return;
       const v = porId(E.viaturas)[el.dataset.viatura];
       const p = posicaoViatura(v);
-      if (p) mapa.flyTo([p.lat, p.lng], 15);
+      if (p) { definirVista('mapa'); mapa.flyTo([p.lat, p.lng], 15); }
       else aviso('Viatura sem posição conhecida (sem toque com GPS e sem base com coordenada).');
     };
   });
@@ -391,6 +413,12 @@ campoBusca.addEventListener('input', () => {
   tempoBusca = setTimeout(() => buscarEndereco(q), 550);
 });
 campoBusca.addEventListener('keydown', (ev) => {
+  if (ev.key === 'Enter' && (caixaSugestoes.classList.contains('oculto') || ativoBusca < 0)) {
+    ev.preventDefault();
+    clearTimeout(tempoBusca);
+    if (campoBusca.value.trim().length >= 3) buscarEndereco(campoBusca.value.trim());
+    return;
+  }
   if (caixaSugestoes.classList.contains('oculto')) return;
   if (ev.key === 'ArrowDown') { ativoBusca = Math.min(ativoBusca + 1, resultadosBusca.length - 1); marcarAtivo(); ev.preventDefault(); }
   if (ev.key === 'ArrowUp') { ativoBusca = Math.max(ativoBusca - 1, 0); marcarAtivo(); ev.preventDefault(); }
@@ -409,9 +437,14 @@ async function buscarEndereco(q) {
     if (campoBusca.value.trim() !== q) return;
     resultadosBusca = d.resultados || [];
     ativoBusca = resultadosBusca.length ? 0 : -1;
+    const selo = (x) => (x.tipo === 'cep' ? '<span class="selo selo-cep">CEP</span>'
+      : x.tipo === 'coordenada' ? '<span class="selo selo-ok">coordenada</span>'
+        : x.aproximado ? '<span class="selo selo-aprox" title="O número não existe no mapa: a gota fica na rua e você ajusta">nº aproximado</span>' : '');
     caixaSugestoes.innerHTML = resultadosBusca.length
-      ? resultadosBusca.map((x, i) => `<button data-i="${i}" role="option">${esc(x.rotulo)}</button>`).join('')
-      : '<button disabled>Nada encontrado. Tente outro termo ou clique com o botão direito no mapa.</button>';
+      ? resultadosBusca.map((x, i) => `<button data-i="${i}" role="option"><span class="linha-principal">${esc(x.principal || x.rotulo)}</span>${selo(x)}
+          ${x.secundario ? `<span class="linha-sec">${esc(x.secundario)}</span>` : ''}</button>`).join('')
+        + '<div class="dica-busca">Dica: digite com número (Rua X, 123), o CEP (80020-320) ou a coordenada. Depois arraste a gota até o ponto exato.</div>'
+      : '<button disabled>Nada encontrado. Confira o nome da rua, tente o CEP, ou clique com o botão direito no mapa para marcar o ponto.</button>';
     $$('[data-i]', caixaSugestoes).forEach((b) => { b.onclick = () => escolherResultado(Number(b.dataset.i)); });
     marcarAtivo();
   } catch (e) {
@@ -432,7 +465,10 @@ function escolherResultado(i) {
   const r = resultadosBusca[i];
   if (!r) return;
   fecharSugestoes();
+  definirVista('mapa');
   definirNovoPonto(r.lat, r.lng, r.rotulo);
+  if (r.aproximado) aviso('Esse número não está no mapa: a gota foi colocada na rua. Arraste a gota até o ponto exato.', 'alerta', 9000);
+  else if (r.tipo === 'cep') aviso('Local do CEP marcado. Complete o número no campo Endereço e ajuste a gota se precisar.', 'info', 8000);
 }
 
 async function enderecoDe(lat, lng) {
@@ -482,7 +518,7 @@ function definirNovoPonto(lat, lng, endereco) {
     marcadorNovo.setLatLng([lat, lng]);
   }
   marcadorNovo.setPopupContent(popupNovoPonto());
-  mapa.flyTo([lat, lng], Math.max(mapa.getZoom(), 16));
+  centralizarVisivel(lat, lng, Math.max(mapa.getZoom(), 17));
   if (emFormulario()) atualizarCamposPonto(Boolean(endereco));
   else setTimeout(() => marcadorNovo && marcadorNovo.openPopup(), 350);
   if (!endereco) {
@@ -495,7 +531,7 @@ function atualizarCamposPonto(trocarEndereco = false) {
   const f = $('#form-ocorrencia');
   if (!f || !E.novoPonto) return;
   f.querySelector('[data-coord]').textContent = `${E.novoPonto.lat.toFixed(6)}, ${E.novoPonto.lng.toFixed(6)}`;
-  if (trocarEndereco && E.novoPonto.endereco) f.endereco.value = E.novoPonto.endereco;
+  if (trocarEndereco && E.novoPonto.endereco && !f.endereco.dataset.editado) f.endereco.value = E.novoPonto.endereco;
   if (E.modo === 'rapida') desenharEscolhaViatura();
 }
 
@@ -505,13 +541,35 @@ function removerNovoPonto() {
 }
 
 function abrirPainel(titulo, html) {
+  if (ehCelular() && telaCentral.dataset.vista !== 'mapa') definirVista('mapa');
   $('#painel-titulo').textContent = titulo;
   $('#painel-conteudo').innerHTML = html;
   $('#painel').classList.remove('oculto');
+  $('.central-corpo').classList.add('com-painel');
+  document.body.classList.add('painel-aberto');
+}
+
+// Centraliza um ponto na parte do mapa que o painel não cobre (lado esquerdo no computador, metade de cima no celular)
+function centralizarVisivel(lat, lng, zoom) {
+  const z = zoom ?? mapa.getZoom();
+  mapa.invalidateSize();
+  const tam = mapa.getSize();
+  const painel = $('#painel');
+  let dx = 0;
+  let dy = 0;
+  if (!painel.classList.contains('oculto')) {
+    if (ehCelular()) dy = Math.min(painel.offsetHeight, tam.y * 0.7) / 2;
+    else dx = Math.min(painel.offsetWidth, tam.x * 0.6) / 2;
+  }
+  const centro = mapa.unproject(mapa.project([lat, lng], z).add([dx, dy]), z);
+  mapa.setView(centro, z, { animate: true });
 }
 
 function fecharPainel() {
   $('#painel').classList.add('oculto');
+  $('#painel').classList.remove('expandido');
+  $('.central-corpo').classList.remove('com-painel');
+  document.body.classList.remove('painel-aberto', 'painel-expandido');
   if (emFormulario()) { removerNovoPonto(); E.atendimentoIniciadoEm = null; }
   E.modo = null;
   E.selecionada = null;
@@ -553,8 +611,10 @@ function abrirFormularioRapido() {
     </form>`);
   const f = $('#form-ocorrencia');
   ligarNatureza(f);
+  f.endereco.addEventListener('input', () => { f.endereco.dataset.editado = '1'; });
   f.onsubmit = criarOcorrenciaRapida;
   desenharEscolhaViatura();
+  if (E.novoPonto) setTimeout(() => centralizarVisivel(E.novoPonto.lat, E.novoPonto.lng), 80);
   setTimeout(() => (E.novoPonto ? f.descricao : campoBusca).focus(), 50);
   renderMapa();
 }
@@ -659,7 +719,9 @@ function abrirFormulario() {
     </form>`);
   const f = $('#form-ocorrencia');
   ligarNatureza(f);
+  f.endereco.addEventListener('input', () => { f.endereco.dataset.editado = '1'; });
   f.onsubmit = criarOcorrencia;
+  if (E.novoPonto) setTimeout(() => centralizarVisivel(E.novoPonto.lat, E.novoPonto.lng), 80);
   setTimeout(() => (E.novoPonto ? f.telefone : campoBusca).focus(), 50);
   renderMapa();
 }
@@ -714,7 +776,7 @@ async function selecionar(id) {
   renderizar();
   await carregarEventos();
   const oc = porId(E.ocorrencias)[id];
-  if (oc) mapa.flyTo([oc.lat, oc.lng], Math.max(mapa.getZoom(), 14));
+  if (oc) setTimeout(() => centralizarVisivel(oc.lat, oc.lng, Math.max(mapa.getZoom(), 14)), 80);
   renderDetalhe();
 }
 

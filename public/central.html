@@ -2,7 +2,7 @@
 <html lang="pt-BR">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Central COBOM — Despacho</title>
   <meta name="theme-color" content="#1b1f24">
   <link rel="icon" href="/icone.svg" type="image/svg+xml">
@@ -12,13 +12,13 @@
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.118.0/dist/umd/supabase.js"></script>
 </head>
 <body>
-  <div class="central">
-    <header class="topo">
-      <div class="marca">🚑 COBOM <span>Despacho</span></div>
-      <button class="botao pequeno" id="btn-rapida" title="Ocorrência rápida (F4)">⚡ Ocorrência rápida</button>
-      <button class="botao secundario pequeno" id="btn-novo" title="Atendimento completo (F2)" style="color:#fff;border-color:#555">+ Completa</button>
+  <div class="central" data-vista="fila">
+    <header class="topo topo-central">
+      <div class="marca">🚑 <span class="marca-texto">COBOM <span>Despacho</span></span></div>
+      <button class="botao pequeno" id="btn-rapida" title="Ocorrência rápida (F4)">⚡<span class="rotulo-longo"> Ocorrência rápida</span></button>
+      <button class="botao pequeno botao-escuro" id="btn-novo" title="Atendimento completo (F2)">+<span class="rotulo-longo"> Completa</span></button>
       <div class="busca">
-        <input id="busca" type="search" placeholder="Buscar endereço… (ou clique com o botão direito no mapa)" autocomplete="off" aria-label="Buscar endereço">
+        <input id="busca" type="search" enterkeyhint="search" placeholder="Endereço com número, CEP ou coordenada…" autocomplete="off" aria-label="Buscar endereço, CEP ou coordenada">
         <div class="sugestoes oculto" id="sugestoes" role="listbox"></div>
       </div>
       <div class="espaco"></div>
@@ -38,10 +38,20 @@
       </aside>
       <div id="mapa"></div>
       <section class="painel-direito oculto" id="painel">
-        <header><h2 id="painel-titulo"></h2><button class="fechar" id="painel-fechar" aria-label="Fechar">×</button></header>
+        <header>
+          <h2 id="painel-titulo"></h2>
+          <button class="fechar so-movel" id="painel-expandir" aria-label="Expandir ou recolher">⤢</button>
+          <button class="fechar" id="painel-fechar" aria-label="Fechar">×</button>
+        </header>
         <div class="conteudo" id="painel-conteudo"></div>
       </section>
     </div>
+    <nav class="nav-movel" aria-label="Navegação">
+      <button data-vista="mapa">🗺️<span>Mapa</span></button>
+      <button data-vista="fila" class="ativa">📋<span>Fila <b id="cont-fila-m">0</b></span></button>
+      <button data-vista="viaturas">🚑<span>Viaturas <b id="cont-viaturas-m">0</b></span></button>
+      <button data-vista="encerradas">✔️<span>Encerradas</span></button>
+    </nav>
   </div>
   <script type="module" src="/js/central.js"></script>
 </body>

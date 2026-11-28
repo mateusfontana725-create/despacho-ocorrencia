@@ -126,6 +126,8 @@ export function aviso(mensagem, tipo = 'info', ms = 4500) {
   const el = document.createElement('div');
   el.className = `aviso aviso-${tipo}`;
   el.textContent = mensagem;
+  el.title = 'Toque para fechar';
+  el.onclick = () => el.remove();
   caixa.appendChild(el);
   setTimeout(() => el.remove(), ms);
 }

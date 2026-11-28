@@ -267,3 +267,105 @@ tbody tr.clicavel:hover { background: rgba(127, 127, 127, .08); }
   .grade-botoes { grid-template-columns: 1fr; }
   .ficha dl, .ficha-resumo dl, .detalhes-oc dl { grid-template-columns: 1fr; }
 }
+
+/* =====================================================================
+   Layout que se adapta à tela (celular, tablet, computador)
+   ===================================================================== */
+.so-movel { display: none; }
+.botao-escuro { background: transparent; border-color: #555; color: #fff; }
+.botao-escuro:hover { background: rgba(255, 255, 255, .1); }
+.nav-movel { display: none; }
+.central { height: 100vh; height: 100dvh; grid-template-rows: auto 1fr auto; }
+.topo-central { height: auto; min-height: 54px; flex-wrap: wrap; row-gap: .4rem; padding-top: .4rem; padding-bottom: .4rem; }
+.sugestoes .linha-principal { font-weight: 600; }
+.sugestoes .linha-sec { display: block; font-size: .8rem; color: var(--suave); }
+.selo { display: inline-block; margin-left: .35rem; padding: 0 .4rem; border-radius: 999px; font-size: .7rem; font-weight: 700; vertical-align: middle; }
+.selo-aprox { background: #fff3e0; color: #e65100; }
+.selo-cep { background: #e3f2fd; color: #1565c0; }
+.selo-ok { background: #e8f5e9; color: #2e7d32; }
+.dica-busca { padding: .5rem .8rem; font-size: .8rem; color: var(--suave); border-top: 1px solid var(--borda); }
+
+/* controles extras do mapa */
+.controle-mapa { display: flex; flex-direction: column; }
+.controle-mapa button { width: 34px; height: 34px; border: 0; background: #fff; color: #222; font-size: 17px; cursor: pointer; border-bottom: 1px solid #ccc; }
+.controle-mapa button:last-child { border-bottom: 0; }
+.controle-mapa button:hover { background: #f1f1f1; }
+
+/* Tablet e notebook pequeno */
+@media (max-width: 1180px) {
+  .central-corpo { grid-template-columns: 310px 1fr; }
+  .painel-direito { width: 380px; }
+  .topo .usuario { display: none; }
+}
+
+/* Tablet: com o painel aberto, a lista lateral sai para sobrar mapa ao lado do painel */
+@media (min-width: 681px) and (max-width: 1100px) {
+  .central-corpo.com-painel { grid-template-columns: 1fr; }
+  .central-corpo.com-painel .lateral { display: none; }
+  .abas button { font-size: .85rem; padding: .7rem .3rem; }
+}
+
+/* Tablet em pé e celular: a busca vai para a segunda linha */
+@media (max-width: 900px) {
+  .central-corpo { grid-template-columns: 280px 1fr; grid-template-rows: 1fr; }
+  .lateral { order: 0; border-top: 0; border-right: 1px solid var(--borda); }
+  .topo-central .busca { order: 10; flex: 1 0 100%; }
+  .rotulo-longo { display: none; }
+  .painel-direito { width: 360px; }
+}
+
+/* Celular: uma coisa por vez (mapa OU lista), navegação embaixo, painel como gaveta */
+@media (max-width: 680px) {
+  .central-corpo { grid-template-columns: 1fr; }
+  .lateral, #mapa { grid-area: 1 / 1; }
+  .central[data-vista="mapa"] .lateral { display: none; }
+  .central:not([data-vista="mapa"]) #mapa { visibility: hidden; }
+  .lateral .abas { display: none; }
+  .marca-texto > span { display: none; }
+  .topo .estado-rede { font-size: .7rem; }
+  .nav-movel {
+    display: flex; background: var(--topo); border-top: 1px solid #333; padding-bottom: env(safe-area-inset-bottom);
+  }
+  .nav-movel button {
+    flex: 1; background: none; border: 0; color: #aaa; padding: .45rem .2rem; font-size: 1.15rem; cursor: pointer;
+    display: flex; flex-direction: column; align-items: center; gap: .1rem;
+  }
+  .nav-movel button span { font-size: .72rem; }
+  .nav-movel button b { color: #fff; }
+  .nav-movel button.ativa { color: #fff; box-shadow: inset 0 3px 0 var(--primaria); }
+  .so-movel { display: inline-block; }
+  .painel-direito {
+    position: fixed; left: 0; right: 0; bottom: 0; top: auto; width: 100%; height: 62dvh; max-height: calc(100dvh - 60px);
+    border-radius: 16px 16px 0 0; border-left: 0; z-index: 1500; padding-bottom: env(safe-area-inset-bottom);
+  }
+  .painel-direito.expandido { height: calc(100dvh - 60px); }
+  .painel-direito header { cursor: grab; }
+  .painel-direito header::before { content: ""; position: absolute; left: 50%; top: 6px; width: 40px; height: 4px; margin-left: -20px; border-radius: 4px; background: var(--borda); }
+  .painel-direito header { position: relative; padding-top: 1rem; }
+  .item { padding-top: .8rem; padding-bottom: .8rem; }
+  #avisos { bottom: calc(68px + env(safe-area-inset-bottom)); }
+  body.painel-aberto #avisos { bottom: calc(62dvh + 8px); }
+  body.painel-aberto.painel-expandido #avisos { bottom: auto; top: 70px; }
+  .aviso { padding: .5rem .8rem; font-size: .88rem; }
+  .sugestoes { max-height: 60dvh; }
+}
+
+/* Gestão */
+.grade-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; align-items: start; }
+@media (max-width: 900px) { .grade-2 { grid-template-columns: 1fr; } }
+@media (max-width: 680px) {
+  .gestao .topo { height: auto; min-height: 54px; flex-wrap: wrap; padding: .4rem .6rem; }
+  .gestao main { padding: 10px; }
+  .filtros label { flex: 1 1 140px; }
+}
+
+/* Guarnição em tablet deitado / tela grande: mapa e botões lado a lado */
+@media (min-width: 1000px) {
+  .guarnicao main { max-width: 1240px; }
+  .duas-colunas { display: grid; grid-template-columns: 1.25fr 1fr; gap: 1rem; align-items: start; }
+  .duas-colunas .mapa-guarnicao { height: calc(100dvh - 260px); min-height: 360px; }
+}
+@media (max-height: 520px) and (orientation: landscape) {
+  .situacao-grande { padding: .6rem; font-size: 1.2rem; }
+  .botao.gigante { padding: .7rem; font-size: 1.1rem; }
+}

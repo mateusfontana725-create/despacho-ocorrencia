@@ -76,9 +76,10 @@ Importe este repositório na Vercel (Framework Preset: **Other**, sem comando de
 | `MAPA_CENTRO` | não | centro inicial do mapa, `lat,lng` (padrão Curitiba: `-25.4284,-49.2733`) |
 | `MAPA_ZOOM` | não | zoom inicial (padrão `12`) |
 | `ALERTA_ACEITE_SEG` | não | segundos até alertar despacho sem aceite (padrão `120`) |
-| `GEOCODER_PROVIDER` | não | `nominatim` (padrão), `mapbox` ou `google` |
+| `GEOCODER_PROVIDER` | não | `osm` (padrão, gratuito: OpenStreetMap; o número da casa muitas vezes não existe no mapa e vem como “nº aproximado”), `google` (número exato; recomendado para produção) ou `mapbox` |
 | `GEOCODER_API_KEY` | só com mapbox ou google | chave do provedor |
-| `GEOCODER_VIEWBOX` | não | prioriza resultados numa área, ex. Paraná: `-54.62,-22.51,-48.02,-26.72` |
+| `GEOCODER_VIEWBOX` | não | área preferida na busca (padrão: Paraná `-54.62,-22.51,-48.02,-26.72`) |
+| `GEOCODER_RAIO_KM` | não | resultados até essa distância do `MAPA_CENTRO` vêm primeiro (padrão `150`) |
 | `NOMINATIM_EMAIL` | não | e-mail de contato pedido pela política do Nominatim |
 | `ROTA_URL` | não | servidor OSRM (padrão: o público, só para testes) |
 
@@ -104,6 +105,16 @@ Use duas janelas: o computador com a central e o celular (ou uma janela anônima
 7. **Sem internet:** com o celular em modo avião, toque numa etapa. Aparece “toque guardado”. Volte a rede e o toque é enviado, com a hora real.
 8. **Central:** abra **Ficha / PDF** da ocorrência. **Gestão → Indicadores** mostra os tempos.
 9. Deixe um despacho sem aceite por 2 minutos: a central apita e destaca a ocorrência.
+
+## Busca de endereço
+
+A busca no topo da Central aceita:
+- **endereço com número**: `Rua XV de Novembro, 500` ou `Av Sete de Setembro 2775 Curitiba`;
+- **CEP**: `80020-320` (consulta os Correios pela BrasilAPI/ViaCEP);
+- **coordenada**: `-25.4305, -49.2699`;
+- **nome de lugar**: `Shopping Mueller`, `Hospital Cajuru`.
+
+Resultados da região do COBOM (até `GEOCODER_RAIO_KM` do centro do mapa) vêm primeiro. No modo gratuito (`osm`), quando o número não existe no mapa, o resultado aparece com o selo **nº aproximado**: a gota fica na rua, o número digitado vai no texto do endereço e o atendente arrasta a gota até o ponto exato. Para número exato, use `GEOCODER_PROVIDER=google` com uma chave da **Geocoding API** do Google Cloud em `GEOCODER_API_KEY`.
 
 ## Segurança
 
