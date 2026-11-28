@@ -14,13 +14,12 @@
 <body>
   <div class="central" data-vista="fila">
     <header class="topo topo-central">
-      <div class="marca">🚑 <span class="marca-texto">COBOM <span>Despacho</span></span></div>
-      <button class="botao pequeno" id="btn-rapida" title="Ocorrência rápida (F4)">⚡<span class="rotulo-longo"> Ocorrência rápida</span></button>
-      <button class="botao pequeno botao-escuro" id="btn-novo" title="Atendimento completo (F2)">+<span class="rotulo-longo"> Completa</span></button>
+      <div class="marca"><span class="logo">🚑</span><span class="marca-texto">COBOM<small>Despacho</small></span></div>
       <div class="busca">
-        <input id="busca" type="search" enterkeyhint="search" placeholder="Endereço com número, CEP ou coordenada…" autocomplete="off" aria-label="Buscar endereço, CEP ou coordenada">
+        <input id="busca" type="search" enterkeyhint="search" placeholder="Buscar endereço, CEP ou coordenada" autocomplete="off" aria-label="Buscar endereço, CEP ou coordenada">
         <div class="sugestoes oculto" id="sugestoes" role="listbox"></div>
       </div>
+      <button class="botao" id="btn-rapida" title="Nova ocorrência (F4)">＋<span class="rotulo-longo"> Nova ocorrência</span></button>
       <div class="espaco"></div>
       <span class="estado-rede" id="estado-rede">ao vivo</span>
       <a href="/gestao" id="link-gestao" class="oculto">Gestão</a>

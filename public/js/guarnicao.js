@@ -328,14 +328,14 @@ function telaChamado(e) {
     <div class="cartao chamado">
       <div class="suave">🚨 NOVO CHAMADO · ${esc(oc.numero)}</div>
       <div class="natureza">${esc(oc.naturezas?.nome || 'Ocorrência')}</div>
-      <div><span class="etiqueta" style="background:${PRIORIDADES[oc.prioridade]?.cor}">Prioridade ${PRIORIDADES[oc.prioridade]?.rotulo}</span>
+      <div><span class="chip" style="--c:${PRIORIDADES[oc.prioridade]?.cor}">Prioridade ${PRIORIDADES[oc.prioridade]?.rotulo}</span>
         <span class="suave" id="distancia"></span></div>
       <div class="endereco">📍 ${esc(oc.endereco)}</div>
       ${oc.referencia ? `<div class="suave">Ref.: ${esc(oc.referencia)}</div>` : ''}
       <div class="suave">Vítimas: ${oc.n_vitimas}${oc.descricao ? ' · ' + esc(oc.descricao) : ''}</div>
     </div>
     <div class="grade-botoes">
-      <button class="botao verde gigante" id="btn-aceitar">ACEITAR — QAP<br><small style="font-size:.8rem;font-weight:500">na viatura, saindo</small></button>
+      <button class="botao verde gigante" id="btn-aceitar" style="flex-direction:column;gap:0">ACEITAR — QAP<br><small style="font-size:.8rem;font-weight:500">na viatura, saindo</small></button>
       <button class="botao secundario gigante" id="btn-recusar">Recusar</button>
     </div>
     <p class="suave" style="font-size:.85rem;text-align:center">Ao aceitar, a central recebe a hora e a sua posição neste momento.</p>`;

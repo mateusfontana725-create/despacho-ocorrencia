@@ -155,9 +155,18 @@ $$('.abas button').forEach((b) => {
 });
 
 function etiquetaSituacao(s, mapaSit = SITUACOES_OCORRENCIA) {
-  const info = mapaSit[s] || { rotulo: s, cor: '#777' };
-  return `<span class="etiqueta" style="background:${info.cor}">${esc(info.rotulo)}</span>`;
+  const info = mapaSit[s] || { rotulo: s, cor: '#6b7280' };
+  return `<span class="chip" style="--c:${info.cor}">${esc(info.rotulo)}</span>`;
 }
+
+// Título da ocorrência: natureza; se a rápida veio sem natureza, o começo do relato
+function tituloOc(o) {
+  if (o.naturezas?.nome) return o.naturezas.nome;
+  if (o.descricao) return o.descricao.length > 60 ? o.descricao.slice(0, 58) + '…' : o.descricao;
+  return 'Ocorrência';
+}
+// Endereço curto (sem bairro/cidade/CEP) para caber na lista
+const enderecoCurto = (e) => String(e || '').split(' — ')[0];
 
 function itemOcorrencia(o) {
   const d = despachoAtivoDe(o.id);
@@ -165,18 +174,21 @@ function itemOcorrencia(o) {
   const pendente = d && !d.aceito_em;
   const alerta = pendente && segundosDesde(d.enviado_em) > LIMITE_ACEITE;
   const desde = pendente ? d.enviado_em : o.criada_em;
-  const rotuloTempo = pendente ? 'sem aceite' : (o.situacao === 'aberta' ? 'esperando' : 'desde criação');
+  const rotuloTempo = pendente ? 'sem aceite' : (o.situacao === 'aberta' ? 'esperando' : 'em andamento');
   const encerrada = !emAndamento(o.situacao);
+  const prio = PRIORIDADES[o.prioridade];
   return `<div class="item ${E.selecionada === o.id ? 'selecionado' : ''} ${alerta || (o.situacao === 'aberta' && o.prioridade === 'vermelho') ? 'alerta' : ''}" data-id="${o.id}">
-    <div class="barra" style="background:${PRIORIDADES[o.prioridade]?.cor}"></div>
+    <div class="barra" style="background:${prio?.cor}"></div>
     <div style="min-width:0">
-      <div class="titulo">${esc(o.numero)} · ${esc(nomeNatureza(o))}</div>
-      <div class="sub">${esc(o.endereco)}</div>
-      <div class="sub">${etiquetaSituacao(o.situacao)} ${vt ? `<b>${esc(vt.prefixo)}</b>` : ''} ${o.desfecho ? esc(DESFECHOS[o.desfecho]?.rotulo || '') : ''}</div>
+      <div class="numero">${esc(o.numero)} · ${esc(prio?.rotulo || '')}</div>
+      <div class="titulo">${esc(tituloOc(o))}</div>
+      <div class="sub">${esc(enderecoCurto(o.endereco))}</div>
+      <div class="chips">${etiquetaSituacao(o.situacao)}${vt ? `<span class="chip chip-viatura">🚑 ${esc(vt.prefixo)}</span>` : ''}${o.desfecho && o.situacao !== 'cancelada' ? `<span class="chip" style="--c:#475569">${esc(DESFECHOS[o.desfecho]?.rotulo || '')}</span>` : ''}</div>
+      ${o.situacao === 'cancelada' && o.motivo_cancelamento ? `<div class="sub" style="margin-top:.25rem">Motivo: ${esc(o.motivo_cancelamento)}</div>` : ''}
     </div>
     <div class="direita">
-      ${encerrada ? `<small>${hora(o.encerrada_em)}</small>${o.situacao === 'cancelada' ? `<small title="${esc(o.motivo_cancelamento || '')}">${esc((o.motivo_cancelamento || '').slice(0, 22))}</small>` : ''}`
-        : `<span class="cronometro" data-desde="${desde}">${formatarDuracao(segundosDesde(desde))}</span><small>${rotuloTempo}</small>
+      ${encerrada ? `<span>${hora(o.encerrada_em)}</span>`
+        : `<span class="cronometro" data-desde="${desde}">${formatarDuracao(segundosDesde(desde))}</span><span>${rotuloTempo}</span>
            <button class="botao secundario pequeno botao-cancelar-item" data-cancelar="${o.id}" title="Cancelar ocorrência">Cancelar</button>`}
     </div>
   </div>`;
@@ -207,18 +219,21 @@ function itemViatura(v) {
   if (v.situacao === 'fora_de_servico') acoes = `<button class="botao verde pequeno" data-acao-vt="servico" data-vt="${v.id}">Colocar em serviço</button>`;
   else if (v.situacao === 'disponivel') acoes = `<button class="botao secundario pequeno" data-acao-vt="indisponivel" data-vt="${v.id}">Indisponível</button><button class="botao secundario pequeno" data-acao-vt="retirar" data-vt="${v.id}">Tirar de serviço</button>`;
   else if (v.situacao === 'indisponivel') acoes = `<button class="botao verde pequeno" data-acao-vt="disponivel" data-vt="${v.id}">Disponível</button><button class="botao secundario pequeno" data-acao-vt="retirar" data-vt="${v.id}">Tirar de serviço</button>`;
-  else if (oc) acoes = `<button class="botao azul pequeno" data-ver-oc="${oc.id}">Ver ${esc(oc.numero.slice(-6))}</button>`;
+  else if (oc) acoes = `<button class="botao azul pequeno" data-ver-oc="${oc.id}">Ver ocorrência</button>`;
+  const linhaInfo = oc
+    ? `${esc(oc.numero)} · ${esc(tituloOc(oc))}${desp.aceito_em ? '' : ' · <b>aguardando aceite</b>'}`
+    : (v.motivo_indisponivel ? esc(v.motivo_indisponivel) : (equipe ? '👥 ' + esc(equipe) : (base ? '🏠 ' + esc(base.nome) : '')));
   return `<div class="item" data-viatura="${v.id}">
     <div class="barra" style="background:${SITUACOES_VIATURA[v.situacao]?.cor}"></div>
     <div style="min-width:0">
-      <div class="titulo">${esc(v.prefixo)} <small>${esc(v.tipo)}</small></div>
-      <div class="sub">${etiquetaSituacao(v.situacao, SITUACOES_VIATURA)} ${v.motivo_indisponivel ? esc(v.motivo_indisponivel) : ''}${oc ? ` · ${esc(oc.numero)}${desp.aceito_em ? '' : ' <b>(aguardando aceite)</b>'}` : ''}</div>
-      <div class="sub">${equipe ? '👥 ' + esc(equipe) : (base ? '🏠 ' + esc(base.nome) : '')}</div>
-      ${v.situacao !== 'fora_de_servico' ? `<div class="sub">${aparelhos ? `📱 ${aparelhos} aparelho(s) da guarnição no app` : '⚠ ninguém da guarnição entrou no app — chamado só por rádio'}</div>` : ''}
+      <div class="titulo">${esc(v.prefixo)} <small style="font-weight:600">${esc(v.tipo)}</small></div>
+      <div class="chips">${etiquetaSituacao(v.situacao, SITUACOES_VIATURA)}</div>
+      ${linhaInfo ? `<div class="sub" style="margin-top:.3rem">${linhaInfo}</div>` : ''}
+      ${v.situacao !== 'fora_de_servico' ? `<div class="sub">${aparelhos ? `📱 ${aparelhos} aparelho(s) no app` : '⚠ ninguém da guarnição no app (só rádio)'}</div>` : ''}
     </div>
     <div class="direita">
-      ${v.ultima_posicao_em ? `<small title="último toque com posição">📍 ${hora(v.ultima_posicao_em)}</small>` : ''}
-      <div style="display:flex;flex-direction:column;gap:.25rem;align-items:flex-end">${acoes}</div>
+      ${v.ultima_posicao_em ? `<span title="último toque com posição">📍 ${hora(v.ultima_posicao_em).slice(0, 5)}</span>` : ''}
+      <div class="acoes-item" style="flex-direction:column;align-items:flex-end">${acoes}</div>
     </div>
   </div>`;
 }
@@ -226,26 +241,22 @@ function itemViatura(v) {
 function htmlAbaViaturas() {
   const vts = [...E.viaturas].sort((a, b) => a.prefixo.localeCompare(b.prefixo));
   const filtro = E.filtroViatura || null;
-  let html = `<div style="display:grid;grid-template-columns:1fr 1fr;gap:.4rem;padding:.6rem .8rem;border-bottom:1px solid var(--borda)">
-    ${GRUPOS_VIATURA.map((g) => {
-      const n = vts.filter(g.filtro).length;
-      return `<button class="botao secundario pequeno" data-filtro-vt="${g.chave}" style="justify-content:space-between;${filtro === g.chave ? `border-color:${g.cor};border-width:2px` : ''}">
-        <span><span class="prioridade-bolinha" style="background:${g.cor}"></span> ${g.rotulo}</span><b>${n}</b></button>`;
-    }).join('')}
+  let html = `<div class="resumo-viaturas">
+    ${GRUPOS_VIATURA.map((g) => `<button data-filtro-vt="${g.chave}" class="${filtro === g.chave ? 'ativo' : ''}" style="--c:${g.cor}" title="Filtrar: ${g.rotulo}">
+        <b>${vts.filter(g.filtro).length}</b><span>${g.rotulo}</span></button>`).join('')}
   </div>`;
   if (perfil.papel === 'gestor') {
-    html += `<div style="display:flex;gap:.4rem;padding:.5rem .8rem;border-bottom:1px solid var(--borda)">
-      <button class="botao pequeno" id="btn-cadastrar-vt">+ Cadastrar viatura</button>
+    html += `<div class="barra-acoes-lista"><button class="botao pequeno" id="btn-cadastrar-vt">＋ Cadastrar viatura</button>
       <a class="botao secundario pequeno" href="/gestao#viaturas">Editar cadastros</a></div>`;
   }
   if (!vts.length) {
-    return html + `<div class="lista-vazia">Nenhuma viatura cadastrada.${perfil.papel === 'gestor' ? '<br>Clique em “+ Cadastrar viatura”.' : '<br>Peça ao gestor para cadastrar.'}</div>`;
+    return html + `<div class="lista-vazia">Nenhuma viatura cadastrada.${perfil.papel === 'gestor' ? '<br>Clique em “Cadastrar viatura”.' : '<br>Peça ao gestor para cadastrar.'}</div>`;
   }
   for (const g of GRUPOS_VIATURA) {
     if (filtro && filtro !== g.chave) continue;
     const grupo = vts.filter(g.filtro);
     if (!grupo.length) continue;
-    html += `<div class="secao-lista">${g.rotulo} (${grupo.length})</div>` + grupo.map(itemViatura).join('');
+    html += `<div class="secao-lista">${g.rotulo} · ${grupo.length}</div>` + grupo.map(itemViatura).join('');
   }
   return html;
 }
@@ -444,11 +455,14 @@ async function buscarEndereco(q) {
     ativoBusca = resultadosBusca.length ? 0 : -1;
     const selo = (x) => (x.tipo === 'cep' ? '<span class="selo selo-cep">CEP</span>'
       : x.tipo === 'coordenada' ? '<span class="selo selo-ok">coordenada</span>'
-        : x.aproximado ? '<span class="selo selo-aprox" title="O número não existe no mapa: a gota fica na rua e você ajusta">nº aproximado</span>' : '');
+        : x.aproximado ? '<span class="selo selo-aprox" title="O número não existe no mapa: a gota fica na rua e você ajusta">nº aproximado</span>'
+          : x.exato ? '<span class="selo selo-ok">nº exato</span>' : '');
     caixaSugestoes.innerHTML = resultadosBusca.length
       ? resultadosBusca.map((x, i) => `<button data-i="${i}" role="option"><span class="linha-principal">${esc(x.principal || x.rotulo)}</span>${selo(x)}
           ${x.secundario ? `<span class="linha-sec">${esc(x.secundario)}</span>` : ''}</button>`).join('')
-        + '<div class="dica-busca">Dica: digite com número (Rua X, 123), o CEP (80020-320) ou a coordenada. Depois arraste a gota até o ponto exato.</div>'
+        + (config.buscaProvedor === 'osm'
+          ? '<div class="dica-busca">Busca gratuita (OpenStreetMap): o número da casa pode ser <b>aproximado</b>. Confira no Google Maps e, se precisar, cole a coordenada do Google aqui (ex.: -25.4305, -49.2699).</div>'
+          : '<div class="dica-busca">Digite com número, o CEP ou a coordenada.</div>')
       : '<button disabled>Nada encontrado. Confira o nome da rua, tente o CEP, ou clique com o botão direito no mapa para marcar o ponto.</button>';
     $$('[data-i]', caixaSugestoes).forEach((b) => { b.onclick = () => escolherResultado(Number(b.dataset.i)); });
     marcarAtivo();
@@ -466,12 +480,21 @@ function fecharSugestoes() {
   ativoBusca = -1;
 }
 
-function escolherResultado(i) {
-  const r = resultadosBusca[i];
+async function escolherResultado(i) {
+  let r = resultadosBusca[i];
   if (!r) return;
   fecharSugestoes();
+  if (r.place_id && r.lat == null) {
+    // Sugestão do Google: busca a coordenada exata do lugar escolhido
+    try {
+      const resp = await fetch('/api/geocodificar?place_id=' + encodeURIComponent(r.place_id));
+      const d = await resp.json();
+      if (!resp.ok || !d.resultados?.[0]) throw new Error(d.erro || 'Endereço sem coordenada');
+      r = { ...d.resultados[0], rotulo: d.resultados[0].rotulo || r.rotulo };
+    } catch (e) { aviso('Não foi possível localizar esse endereço: ' + e.message, 'erro'); return; }
+  }
   definirVista('mapa');
-  definirNovoPonto(r.lat, r.lng, r.rotulo);
+  definirNovoPonto(r.lat, r.lng, r.rotulo, { exato: Boolean(r.exato), aproximado: Boolean(r.aproximado) });
   if (r.aproximado) aviso('Esse número não está no mapa: a gota foi colocada na rua. Arraste a gota até o ponto exato.', 'alerta', 9000);
   else if (r.tipo === 'cep') aviso('Local do CEP marcado. Complete o número no campo Endereço e ajuste a gota se precisar.', 'info', 8000);
 }
@@ -487,12 +510,23 @@ async function enderecoDe(lat, lng) {
 // ------------------------------------------------------------------ nova ocorrência
 function popupNovoPonto() {
   const end = E.novoPonto?.endereco;
-  return `<div style="min-width:230px">
-    <b>${esc(end || 'Local marcado')}</b><br><small class="suave">Arraste a gota para corrigir o ponto.</small>
-    <div style="display:flex;gap:.4rem;margin-top:.6rem;flex-wrap:wrap">
-      <button class="botao pequeno" data-popup="rapida">⚡ Ocorrência rápida</button>
-      <button class="botao secundario pequeno" data-popup="completa">Completa</button>
-    </div></div>`;
+  return `<div style="min-width:240px;max-width:280px">
+    <div style="font-weight:700;line-height:1.3">${esc(enderecoCurto(end) || 'Local marcado')}</div>
+    ${end && end.includes(' — ') ? `<div class="suave" style="font-size:.8rem">${esc(end.split(' — ').slice(1).join(' — '))}</div>` : ''}
+    ${E.novoPonto?.aproximado ? '<div class="aviso-precisao" style="margin:.5rem 0 0">Número aproximado: arraste a gota até o ponto exato.</div>' : ''}
+    <div style="display:flex;gap:.4rem;margin-top:.7rem">
+      <button class="botao pequeno" data-popup="rapida" style="flex:1">＋ Criar ocorrência aqui</button>
+    </div>
+    <div style="margin-top:.45rem;font-size:.78rem"><a href="${linkConferir()}" target="_blank" rel="noopener">Conferir no Google Maps</a> · arraste a gota para corrigir</div>
+  </div>`;
+}
+
+// Abre o mesmo endereço no Google Maps, para o atendente comparar com a gota
+function linkConferir() {
+  const f = $('#form-ocorrencia');
+  const texto = (f?.endereco?.value || E.novoPonto?.endereco || '').split(' — ').slice(0, 2).join(', ');
+  return texto ? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(texto)}`
+    : `https://www.google.com/maps/search/?api=1&query=${E.novoPonto?.lat},${E.novoPonto?.lng}`;
 }
 
 // Botões do balão da gota (delegação: o conteúdo do balão é redesenhado quando o endereço chega)
@@ -506,14 +540,16 @@ document.addEventListener('click', (ev) => {
 
 const emFormulario = () => E.modo === 'nova' || E.modo === 'rapida';
 
-function definirNovoPonto(lat, lng, endereco) {
-  E.novoPonto = { lat, lng, endereco };
+function definirNovoPonto(lat, lng, endereco, precisao = {}) {
+  E.novoPonto = { lat, lng, endereco, exato: Boolean(precisao.exato), aproximado: Boolean(precisao.aproximado) };
   if (!marcadorNovo) {
     marcadorNovo = L.marker([lat, lng], { icon: iconeNovoPonto(), draggable: true, zIndexOffset: 2000 }).addTo(mapa);
     marcadorNovo.bindPopup(popupNovoPonto(), { offset: [0, -40], autoPan: true });
     marcadorNovo.on('dragend', async () => {
       const p = marcadorNovo.getLatLng();
-      E.novoPonto = { ...E.novoPonto, lat: p.lat, lng: p.lng };
+      E.novoPonto = { ...E.novoPonto, lat: p.lat, lng: p.lng, aproximado: false, ajustado: true };
+      const avisoP = $('#form-ocorrencia .aviso-precisao');
+      if (avisoP) { avisoP.className = 'aviso-precisao ok'; avisoP.textContent = '✓ Ponto ajustado à mão.'; }
       atualizarCamposPonto();
       if (!emFormulario()) marcadorNovo.openPopup();
       const end = await enderecoDe(p.lat, p.lng);
@@ -595,29 +631,52 @@ function ligarNatureza(f) {
   };
 }
 
+// Aviso de precisão do ponto (número exato x aproximado) e link "Conferir no Google Maps"
+function htmlAvisoPrecisao() {
+  if (!E.novoPonto) return '';
+  if (E.novoPonto.exato) return '<div class="aviso-precisao ok">✓ Número da casa encontrado no mapa.</div>';
+  if (E.novoPonto.aproximado) return '<div class="aviso-precisao">O número digitado não está no mapa: a gota está na rua. Arraste a gota até o ponto exato ou confira no Google Maps.</div>';
+  return '';
+}
+function ligarConferir(f) {
+  const a = f.querySelector('[data-conferir]');
+  if (!a) return;
+  const atualizar = () => { a.href = linkConferir(); };
+  atualizar();
+  a.addEventListener('mouseenter', atualizar);
+  a.addEventListener('focus', atualizar);
+  a.addEventListener('click', atualizar);
+}
+
 // ---------- ocorrência rápida: o básico e já despacha
 function abrirFormularioRapido() {
   E.modo = 'rapida';
   E.selecionada = null;
   E.atendimentoIniciadoEm = E.atendimentoIniciadoEm || new Date().toISOString();
   E.clientIdForm = novoClientId();
-  abrirPainel('⚡ Ocorrência rápida', `
+  abrirPainel('Nova ocorrência', `
     <form id="form-ocorrencia" autocomplete="off">
-      <label>Endereço<textarea name="endereco" rows="2" required>${esc(E.novoPonto?.endereco || '')}</textarea></label>
-      <small class="suave">📍 <span data-coord>${htmlCoord()}</span></small>
-      <label style="margin-top:.6rem">O que aconteceu<textarea name="descricao" rows="2" required placeholder="ex.: queda de moto, vítima consciente"></textarea></label>
-      <label>Natureza <small>(opcional)</small><select name="natureza"><option value="">— não informar —</option>${opcoesNatureza()}</select></label>
-      <div class="suave" style="font-size:.85rem">Prioridade</div>
+      ${htmlAvisoPrecisao()}
+      <label>Endereço<textarea name="endereco" rows="2" required placeholder="Busque no topo ou clique com o botão direito no mapa">${esc(E.novoPonto?.endereco || '')}</textarea></label>
+      <div class="ponto-info">📍 <span data-coord>${htmlCoord()}</span> <a class="botao secundario" data-conferir href="#" target="_blank" rel="noopener">Conferir no Google Maps</a></div>
+      <label>O que aconteceu<textarea name="descricao" rows="2" required placeholder="ex.: queda de moto, vítima consciente"></textarea></label>
+      <div class="linha">
+        <label>Natureza <small>(opcional)</small><select name="natureza"><option value="">— não informar —</option>${opcoesNatureza()}</select></label>
+        <label>Telefone <small>(opcional)</small><input name="telefone" type="tel" inputmode="tel"></label>
+      </div>
+      <div class="rotulo-campo">Prioridade</div>
       ${htmlPrioridades()}
-      <label>Telefone do solicitante <small>(opcional)</small><input name="telefone" type="tel" inputmode="tel"></label>
-      <div class="suave" style="font-size:.85rem;margin-bottom:.3rem">Despachar para</div>
-      <div id="escolha-viatura" class="bloco" style="padding:.5rem .7rem"></div>
-      <button class="botao" type="submit" style="width:100%" id="btn-criar-rapida">Criar e despachar</button>
+      <div class="rotulo-campo">Despachar para</div>
+      <div id="escolha-viatura" class="escolha-viatura"></div>
+      <button class="botao bloco" type="submit" id="btn-criar-rapida" style="padding:.7rem">Criar e despachar</button>
+      <p style="text-align:center;margin:.7rem 0 0"><a href="#" data-completo style="font-size:.85rem">Abrir formulário completo (solicitante, referência, vítimas)</a></p>
     </form>`);
   const f = $('#form-ocorrencia');
   ligarNatureza(f);
   f.endereco.addEventListener('input', () => { f.endereco.dataset.editado = '1'; });
   f.onsubmit = criarOcorrenciaRapida;
+  f.querySelector('[data-completo]').onclick = (ev) => { ev.preventDefault(); abrirFormulario(); };
+  ligarConferir(f);
   desenharEscolhaViatura();
   if (E.novoPonto) setTimeout(() => centralizarVisivel(E.novoPonto.lat, E.novoPonto.lng), 80);
   setTimeout(() => (E.novoPonto ? f.descricao : campoBusca).focus(), 50);
@@ -631,8 +690,8 @@ function desenharEscolhaViatura() {
   const ponto = E.novoPonto ? { lat: E.novoPonto.lat, lng: E.novoPonto.lng } : null;
   const disponiveis = sugerirViaturas(E.viaturas, ponto, E.bases);
   const fora = E.viaturas.filter((v) => v.situacao === 'fora_de_servico');
-  const linha = (valor, titulo, sub, extra = '') => `<label style="display:flex;gap:.5rem;align-items:flex-start;margin:.35rem 0;color:var(--texto)">
-    <input type="radio" name="viatura" value="${valor}" ${extra} style="width:auto;margin-top:.25rem"><span><b>${titulo}</b>${sub ? `<br><small class="suave">${sub}</small>` : ''}</span></label>`;
+  const linha = (valor, titulo, sub, extra = '') => `<label>
+    <input type="radio" name="viatura" value="${valor}" ${extra}><span><b>${titulo}</b>${sub ? `<br><small class="suave">${sub}</small>` : ''}</span></label>`;
   let html = disponiveis.map((v) => linha(v.id, esc(v.prefixo) + ` <small>${esc(v.tipo)}</small>`,
     `${ponto ? formatarDistancia(v.distancia_km) + (v.origem?.fonte === 'base' ? ' (da base)' : '') : 'disponível'}${semGuarnicaoNoApp(v) ? ' · ⚠ ninguém da guarnição no app (avise por rádio)' : ''}`)).join('');
   if (fora.length) {
@@ -702,30 +761,34 @@ function abrirFormulario() {
   E.selecionada = null;
   E.atendimentoIniciadoEm = E.atendimentoIniciadoEm || new Date().toISOString();
   E.clientIdForm = novoClientId();
-  abrirPainel('Nova ocorrência (completa)', `
+  abrirPainel('Nova ocorrência — completa', `
     <form id="form-ocorrencia" autocomplete="off">
+      ${htmlAvisoPrecisao()}
       <div class="linha">
         <label>Telefone do solicitante<input name="telefone" type="tel" inputmode="tel"></label>
         <label>Nome do solicitante<input name="nome"></label>
       </div>
-      <label>Endereço<textarea name="endereco" rows="2" required>${esc(E.novoPonto?.endereco || '')}</textarea></label>
-      <small class="suave">📍 <span data-coord>${htmlCoord()}</span></small>
-      <label style="margin-top:.6rem">Ponto de referência<input name="referencia"></label>
+      <label>Endereço<textarea name="endereco" rows="2" required placeholder="Busque no topo ou clique com o botão direito no mapa">${esc(E.novoPonto?.endereco || '')}</textarea></label>
+      <div class="ponto-info">📍 <span data-coord>${htmlCoord()}</span> <a class="botao secundario" data-conferir href="#" target="_blank" rel="noopener">Conferir no Google Maps</a></div>
+      <label>Ponto de referência<input name="referencia"></label>
       <label>Natureza<select name="natureza" required><option value="">Escolha…</option>${opcoesNatureza()}</select></label>
-      <div class="suave" style="font-size:.85rem">Prioridade</div>
+      <div class="rotulo-campo">Prioridade</div>
       ${htmlPrioridades()}
       <div class="linha">
         <label>Nº de vítimas<input name="vitimas" type="number" min="0" value="1"></label>
         <span></span>
       </div>
       <label>Observações / relato<textarea name="descricao" rows="3"></textarea></label>
-      <button class="botao" type="submit" style="width:100%">Criar ocorrência</button>
-      <p class="suave" style="font-size:.8rem">Atendimento iniciado às ${hora(E.atendimentoIniciadoEm)}. Depois de criar, escolha a viatura no painel.</p>
+      <button class="botao bloco" type="submit" style="padding:.7rem">Criar ocorrência</button>
+      <p class="suave" style="font-size:.8rem;text-align:center">Atendimento iniciado às ${hora(E.atendimentoIniciadoEm)}. Depois de criar, escolha a viatura no painel.
+        <br><a href="#" data-rapida>Voltar ao formulário rápido</a></p>
     </form>`);
   const f = $('#form-ocorrencia');
   ligarNatureza(f);
   f.endereco.addEventListener('input', () => { f.endereco.dataset.editado = '1'; });
   f.onsubmit = criarOcorrencia;
+  f.querySelector('[data-rapida]').onclick = (ev) => { ev.preventDefault(); abrirFormularioRapido(); };
+  ligarConferir(f);
   if (E.novoPonto) setTimeout(() => centralizarVisivel(E.novoPonto.lat, E.novoPonto.lng), 80);
   setTimeout(() => (E.novoPonto ? f.telefone : campoBusca).focus(), 50);
   renderMapa();
@@ -765,10 +828,9 @@ async function criarOcorrencia(ev) {
   }
 }
 
-$('#btn-novo').onclick = () => { E.atendimentoIniciadoEm = new Date().toISOString(); abrirFormulario(); };
 $('#btn-rapida').onclick = () => { E.atendimentoIniciadoEm = new Date().toISOString(); abrirFormularioRapido(); };
 document.addEventListener('keydown', (ev) => {
-  if (ev.key === 'F2') { ev.preventDefault(); $('#btn-novo').click(); }
+  if (ev.key === 'F2') { ev.preventDefault(); E.atendimentoIniciadoEm = new Date().toISOString(); abrirFormulario(); }
   if (ev.key === 'F4') { ev.preventDefault(); $('#btn-rapida').click(); }
 });
 
@@ -794,44 +856,52 @@ function renderDetalhe() {
   const acao = proximaAcaoGuarnicao(oc.situacao);
   const pendente = d && !d.aceito_em;
   const seg = pendente ? segundosDesde(d.enviado_em) : 0;
+  const prio = PRIORIDADES[oc.prioridade];
 
-  let html = emAndamento(oc.situacao)
-    ? `<div style="display:flex;justify-content:flex-end;margin:-.3rem 0 .6rem"><button class="botao perigo pequeno" data-acao="cancelar">✕ Cancelar ocorrência</button></div>`
-    : '';
-  html += `<div class="ficha-resumo"><dl>
-    <dt>Situação</dt><dd>${etiquetaSituacao(oc.situacao)}</dd>
-    <dt>Prioridade</dt><dd><span class="prioridade-bolinha" style="background:${PRIORIDADES[oc.prioridade]?.cor}"></span> ${PRIORIDADES[oc.prioridade]?.rotulo}</dd>
-    <dt>Natureza</dt><dd>${esc(nomeNatureza(oc))}</dd>
-    <dt>Endereço</dt><dd>${esc(oc.endereco)}${oc.referencia ? `<br><small>Ref.: ${esc(oc.referencia)}</small>` : ''}</dd>
+  let html = `<div class="cabecalho-oc">
+    <div style="min-width:0">
+      <div class="natureza">${esc(tituloOc(oc))}</div>
+      <div class="chips">${etiquetaSituacao(oc.situacao)}<span class="chip" style="--c:${prio?.cor}">Prioridade ${esc(prio?.rotulo || '')}</span></div>
+    </div>
+    ${emAndamento(oc.situacao) ? '<button class="botao perigo pequeno" data-acao="cancelar">Cancelar</button>' : ''}
+  </div>`;
+
+  // 1) Despachar (ocorrência aberta)
+  if (oc.situacao === 'aberta') {
+    html += `<div class="secao"><h3>Despachar viatura <span style="text-transform:none;letter-spacing:0;font-weight:500">mais perto primeiro</span></h3>
+      <div id="sugestoes-viaturas">${htmlSugestoes(oc)}</div>
+      <small class="suave">A lista só sugere: nada é despachado sem você confirmar.</small></div>`;
+  }
+
+  // 2) Viatura despachada
+  if (d && vt) {
+    const t = turnoDe(vt.id);
+    html += `<div class="secao"><h3>Viatura ${etiquetaSituacao(vt.situacao, SITUACOES_VIATURA)}</h3>
+      <div style="font-size:1.05rem;font-weight:800;margin-bottom:.2rem">🚑 ${esc(vt.prefixo)} <small style="font-weight:600">${esc(vt.tipo)}</small></div>
+      ${pendente && seg > LIMITE_ACEITE ? `<div class="alerta-aceite">⚠ Sem aceite há <span class="cronometro" data-desde="${d.enviado_em}">${formatarDuracao(seg)}</span>. Contate por rádio ou redespache.</div>` : ''}
+      <div class="suave" style="font-size:.88rem">Despachada às ${hora(d.enviado_em)}${d.aceito_em ? ` · aceita às ${hora(d.aceito_em)}` : ` · <b style="color:var(--amarelo)">aguardando aceite</b> (<span class="cronometro" data-desde="${d.enviado_em}">${formatarDuracao(seg)}</span>)`}</div>
+      ${t && t.equipe?.length ? `<div class="suave" style="font-size:.85rem;margin-top:.2rem">👥 ${t.equipe.map((p) => esc(`${p.nome}${p.funcao ? ' (' + p.funcao + ')' : ''}`)).join(', ')}</div>` : ''}
+      ${htmlQap(oc, vt)}
+      <details style="margin-top:.7rem"><summary class="suave" style="cursor:pointer;font-size:.82rem">Registrar via rádio (se a guarnição não conseguir tocar no app)</summary>
+        <div class="acoes-painel" style="margin-top:.5rem">${botoesRadio(acao)}</div></details>
+    </div>`;
+  }
+
+  // 3) Dados
+  html += `<div class="secao"><h3>Dados <a class="botao secundario pequeno" style="text-transform:none;letter-spacing:0" href="/ficha?id=${oc.id}" target="_blank" rel="noopener">Ficha / PDF</a></h3><dl class="dados">
+    <dt>Número</dt><dd><b>${esc(oc.numero)}</b></dd>
+    <dt>Endereço</dt><dd>${esc(oc.endereco)}${oc.referencia ? `<br><small>Ref.: ${esc(oc.referencia)}</small>` : ''}
+      <br><a href="https://www.google.com/maps/search/?api=1&query=${oc.lat},${oc.lng}" target="_blank" rel="noopener" style="font-size:.8rem">ver o ponto no Google Maps</a></dd>
+    ${oc.naturezas?.nome && oc.descricao ? `<dt>Relato</dt><dd>${esc(oc.descricao)}</dd>` : ''}
     <dt>Solicitante</dt><dd>${esc(oc.solicitante_nome || '—')} ${oc.solicitante_telefone ? `· <a href="tel:${esc(oc.solicitante_telefone)}">${esc(oc.solicitante_telefone)}</a>` : ''}</dd>
     <dt>Vítimas</dt><dd>${oc.n_vitimas}</dd>
-    ${oc.descricao ? `<dt>Relato</dt><dd>${esc(oc.descricao)}</dd>` : ''}
     <dt>Criada</dt><dd>${dataHora(oc.criada_em)} <small>(há <span class="cronometro" data-desde="${oc.criada_em}">${formatarDuracao(segundosDesde(oc.criada_em))}</span>)</small></dd>
     ${oc.desfecho ? `<dt>Desfecho</dt><dd>${esc(DESFECHOS[oc.desfecho]?.rotulo)}${oc.hospitais?.nome ? ' → ' + esc(oc.hospitais.nome) : ''}${oc.observacao_desfecho ? `<br><small>${esc(oc.observacao_desfecho)}</small>` : ''}</dd>` : ''}
     ${oc.motivo_cancelamento ? `<dt>Cancelamento</dt><dd>${esc(oc.motivo_cancelamento)}</dd>` : ''}
   </dl></div>`;
 
-  if (oc.situacao === 'aberta') {
-    html += `<div class="bloco"><h3>Despachar viatura <small class="suave">mais próximas primeiro</small></h3><div id="sugestoes-viaturas">${htmlSugestoes(oc)}</div>
-      <small class="suave">A lista só sugere: nada é despachado sem você confirmar.</small></div>`;
-  }
-
-  if (d && vt) {
-    const t = turnoDe(vt.id);
-    html += `<div class="bloco"><h3>Viatura ${esc(vt.prefixo)} ${etiquetaSituacao(vt.situacao, SITUACOES_VIATURA)}</h3>
-      ${pendente && seg > LIMITE_ACEITE ? `<div class="alerta-aceite">⚠ Sem aceite há <span class="cronometro" data-desde="${d.enviado_em}">${formatarDuracao(seg)}</span>. Contate por rádio ou redespache.</div>` : ''}
-      <div>Despachada às ${hora(d.enviado_em)} ${d.aceito_em ? `· aceita às ${hora(d.aceito_em)}` : `· <b>aguardando aceite</b> (<span class="cronometro" data-desde="${d.enviado_em}">${formatarDuracao(seg)}</span>)`}</div>
-      ${t && t.equipe?.length ? `<div class="suave" style="font-size:.85rem">👥 ${t.equipe.map((p) => esc(`${p.nome}${p.funcao ? ' (' + p.funcao + ')' : ''}`)).join(', ')}</div>` : ''}
-      ${htmlQap(oc, vt)}
-      <div style="margin-top:.7rem"><small class="suave">Registrar via rádio (se a guarnição não conseguir tocar no app):</small>
-      <div style="display:flex;flex-wrap:wrap;gap:.4rem;margin-top:.3rem">${botoesRadio(acao)}</div></div>
-    </div>`;
-  }
-
-  html += '<div style="display:flex;gap:.5rem;flex-wrap:wrap;margin-bottom:1rem">';
-  html += `<a class="botao secundario pequeno" href="/ficha?id=${oc.id}" target="_blank" rel="noopener">Ficha / PDF</a></div>`;
-
-  html += `<div class="bloco"><h3>Linha do tempo</h3><ul class="linha-tempo">${E.eventos.map((ev) => `<li>
+  // 4) Linha do tempo
+  html += `<div class="secao"><h3>Linha do tempo</h3><ul class="linha-tempo">${E.eventos.map((ev) => `<li>
       <span class="quando">${hora(ev.em)}</span>${esc(TIPOS_EVENTO[ev.tipo] || ev.tipo)}
       ${ev.viatura_id && vts[ev.viatura_id] ? ` · <b>${esc(vts[ev.viatura_id].prefixo)}</b>` : ''}
       ${ev.motivo ? `<br><small>${esc(ev.motivo)}</small>` : ''}
@@ -851,11 +921,11 @@ function eventoAceite() {
 function htmlQap(oc, vt) {
   const ev = eventoAceite();
   if (!ev) return '';
-  if (ev.lat == null) return `<div class="suave" style="margin-top:.5rem">📍 Aceite (QAP) às ${hora(ev.em)} — o aparelho não informou a posição (GPS desligado ou negado).</div>`;
+  if (ev.lat == null) return `<div class="caixa-qap" style="background:var(--painel-2)">📍 Aceite (QAP) às ${hora(ev.em)} — o aparelho não informou a posição (GPS desligado ou negado).</div>`;
   const base = porId(E.bases)[vt.base_id];
   const dLocal = distanciaKm(ev, oc);
   const dBase = base && base.lat != null ? distanciaKm(ev, base) : null;
-  return `<div style="margin-top:.5rem;padding:.5rem .6rem;border-radius:8px;background:rgba(46,125,50,.12)">
+  return `<div class="caixa-qap">
     📍 <b>QAP às ${hora(ev.em)}</b>: a ${formatarDistancia(dLocal)} do local${dBase != null ? ` · ${dBase < 0.3 ? 'na base' : 'a ' + formatarDistancia(dBase) + ' da base'}` : ''}
     <button class="botao secundario pequeno" data-ver-qap style="margin-left:.3rem">Ver no mapa</button></div>`;
 }
@@ -864,7 +934,7 @@ function htmlSugestoes(oc) {
   const lista = sugerirViaturas(E.viaturas, { lat: oc.lat, lng: oc.lng }, E.bases);
   const fora = E.viaturas.filter((v) => v.situacao === 'fora_de_servico');
   const htmlFora = fora.length ? `<div class="suave" style="font-size:.8rem;margin-top:.6rem">Fora de serviço:</div>` + fora.map((v) => `<div class="sugestao-viatura">
-      <span class="etiqueta" style="background:${SITUACOES_VIATURA.fora_de_servico.cor}">${esc(v.prefixo)}</span>
+      <span class="chip" style="--c:${SITUACOES_VIATURA.fora_de_servico.cor}">${esc(v.prefixo)}</span>
       <div class="info"><small class="suave">${esc(v.tipo)} · fora de serviço</small></div>
       <button class="botao secundario pequeno" data-despachar="${v.id}" data-fora="1">Pôr em serviço e despachar</button></div>`).join('') : '';
   if (!lista.length) {
@@ -873,7 +943,7 @@ function htmlSugestoes(oc) {
   const comRota = lista.map((v) => ({ ...v, rota: E.rotas[`${oc.id}|${v.id}|${v.origem?.lat},${v.origem?.lng}`] }));
   comRota.sort((a, b) => (a.rota?.duracao_s ?? (a.distancia_km ?? 1e9) * 90) - (b.rota?.duracao_s ?? (b.distancia_km ?? 1e9) * 90));
   return comRota.map((v) => `<div class="sugestao-viatura">
-      <span class="etiqueta" style="background:${SITUACOES_VIATURA.disponivel.cor}">${esc(v.prefixo)}</span>
+      <span class="chip" style="--c:${SITUACOES_VIATURA.disponivel.cor}">${esc(v.prefixo)}</span>
       <div class="info"><div>${esc(v.tipo)} · ${formatarDistancia(v.distancia_km)} ${v.origem?.fonte === 'base' ? '<small class="suave">(da base)</small>' : ''}</div>
         <small class="suave">${v.rota ? `rota ≈ ${formatarDuracao(v.rota.duracao_s)} (${formatarDistancia(v.rota.distancia_m / 1000)})` : (v.origem ? 'calculando rota…' : 'sem posição conhecida')}</small></div>
       <button class="botao azul pequeno" data-despachar="${v.id}">Despachar</button>

@@ -21,7 +21,7 @@ const CADASTROS = {
       ['Prefixo', (r) => `<b>${esc(r.prefixo)}</b>`],
       ['Tipo', (r) => esc(r.tipo)],
       ['Base', (r) => esc(bases.find((b) => b.id === r.base_id)?.nome || '—')],
-      ['Situação', (r) => `<span class="etiqueta" style="background:${SITUACOES_VIATURA[r.situacao]?.cor}">${esc(SITUACOES_VIATURA[r.situacao]?.rotulo)}</span>`],
+      ['Situação', (r) => `<span class="chip" style="--c:${SITUACOES_VIATURA[r.situacao]?.cor}">${esc(SITUACOES_VIATURA[r.situacao]?.rotulo)}</span>`],
     ],
     campos: () => [
       { nome: 'prefixo', rotulo: 'Prefixo (ex.: USA-01)', obrigatorio: true },
@@ -322,7 +322,7 @@ async function abaOcorrencias() {
     $('#lista-oc').innerHTML = `<div class="tabela-rolagem"><table><thead><tr><th>Número</th><th>Criada</th><th>Natureza</th><th>Endereço</th><th>Situação</th><th>Desfecho</th><th></th></tr></thead><tbody>
       ${r.data.map((o) => `<tr><td><span class="prioridade-bolinha" style="background:${PRIORIDADES[o.prioridade]?.cor}"></span> <b>${esc(o.numero)}</b></td><td>${dataHora(o.criada_em)}</td>
         <td>${esc(o.naturezas?.nome || '')}</td><td>${esc(o.endereco)}</td>
-        <td><span class="etiqueta" style="background:${SITUACOES_OCORRENCIA[o.situacao]?.cor}">${esc(SITUACOES_OCORRENCIA[o.situacao]?.rotulo)}</span></td>
+        <td><span class="chip" style="--c:${SITUACOES_OCORRENCIA[o.situacao]?.cor}">${esc(SITUACOES_OCORRENCIA[o.situacao]?.rotulo)}</span></td>
         <td>${esc(DESFECHOS[o.desfecho]?.rotulo || '')}</td>
         <td><a href="/ficha?id=${o.id}" target="_blank" rel="noopener">Ficha</a></td></tr>`).join('') || '<tr><td colspan="7" class="suave">Nada encontrado.</td></tr>'}
       </tbody></table></div>`;

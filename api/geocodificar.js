@@ -1,11 +1,12 @@
 // GET /api/geocodificar?q=Rua X, 100      -> busca de endereço
 // GET /api/geocodificar?lat=..&lng=..     -> endereço de uma coordenada (marcador arrastado)
-import { geocodificar } from '../lib/geocodificador.js';
+import { geocodificar, detalheGoogle } from '../lib/geocodificador.js';
 import { enviarJson, numero, consulta } from '../lib/http.js';
 
 export default async function handler(req, res) {
-  const { q, lat, lng } = consulta(req);
+  const { q, lat, lng, place_id: placeId } = consulta(req);
   try {
+    if (placeId) return enviarJson(res, 200, { resultados: await detalheGoogle(String(placeId).slice(0, 300)) }, 86400);
     if (q && String(q).trim().length >= 3) {
       return enviarJson(res, 200, { resultados: await geocodificar({ q: String(q).slice(0, 200) }) }, 3600);
     }

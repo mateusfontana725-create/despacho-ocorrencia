@@ -15,5 +15,8 @@ export default function handler(req, res) {
     mapaZoom: Number(process.env.MAPA_ZOOM || 12),
     alertaAceiteSeg: Number(process.env.ALERTA_ACEITE_SEG || 120),
     criarUsuarioPelaGestao: Boolean(process.env.SUPABASE_SERVICE_ROLE_KEY),
+    // 'google' = número da casa preciso; 'osm' = gratuito (o número pode ser aproximado)
+    buscaProvedor: ['google', 'mapbox'].includes(String(process.env.GEOCODER_PROVIDER || '').toLowerCase()) && process.env.GEOCODER_API_KEY
+      ? String(process.env.GEOCODER_PROVIDER).toLowerCase() : 'osm',
   }, 300);
 }

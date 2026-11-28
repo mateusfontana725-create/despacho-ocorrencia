@@ -116,7 +116,16 @@ A busca no topo da Central aceita:
 - **coordenada**: `-25.4305, -49.2699`;
 - **nome de lugar**: `Shopping Mueller`, `Hospital Cajuru`.
 
-Resultados da região do COBOM (até `GEOCODER_RAIO_KM` do centro do mapa) vêm primeiro. No modo gratuito (`osm`), quando o número não existe no mapa, o resultado aparece com o selo **nº aproximado**: a gota fica na rua, o número digitado vai no texto do endereço e o atendente arrasta a gota até o ponto exato. Para número exato, use `GEOCODER_PROVIDER=google` com uma chave da **Geocoding API** do Google Cloud em `GEOCODER_API_KEY`.
+Resultados da região do COBOM (até `GEOCODER_RAIO_KM` do centro do mapa) vêm primeiro. No modo gratuito (`osm`), quando o número não existe no mapa, o resultado aparece com o selo **nº aproximado**: a gota fica na rua, o número digitado vai no texto do endereço e o atendente arrasta a gota até o ponto exato. Para número exato, igual ao Google Maps, ligue a busca do Google:
+
+1. Em <https://console.cloud.google.com>, crie um projeto e ative o faturamento (o Google pede cartão e oferece uma cota gratuita mensal; confira o limite atual no painel de faturamento).
+2. Em **APIs e serviços → Biblioteca**, ative a **Geocoding API** e a **Places API (New)**.
+3. Em **APIs e serviços → Credenciais → Criar credenciais → Chave de API**. Em “Restrições de API”, deixe só essas duas.
+4. Na Vercel, cadastre `GEOCODER_PROVIDER` = `google` e `GEOCODER_API_KEY` = a chave, e faça Redeploy.
+
+Com o Google ligado, a busca mostra sugestões enquanto você digita e marca **nº exato** quando o número existe. A chave fica só no servidor (função `/api/geocodificar`), nunca no navegador.
+
+Sem o Google, use o botão **Conferir no Google Maps** do formulário: se o ponto estiver diferente, clique com o botão direito no local certo no Google Maps, copie a coordenada e cole na busca do app.
 
 ## Segurança
 

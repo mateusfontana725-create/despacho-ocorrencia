@@ -1,6 +1,6 @@
 // Service worker: guarda as telas e scripts para a guarnição abrir o app mesmo sem internet.
 // Rede primeiro (sempre a versão mais nova); cache só quando a rede falha. Dados do Supabase nunca vão para o cache.
-const CACHE = 'despacho-v2';
+const CACHE = 'despacho-v3';
 const CACHE_MAPA = 'despacho-mapa-v1';
 const LIMITE_AZULEJOS = 1500;
 
