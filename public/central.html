@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Central de Despacho — COBOM</title>
-  <meta name="theme-color" content="#111317">
+  <meta name="theme-color" content="#0f1115">
   <link rel="icon" href="/icone.svg" type="image/svg+xml">
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
   <link rel="stylesheet" href="/css/estilo.css">
@@ -13,69 +13,114 @@
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.118.0/dist/umd/supabase.js"></script>
 </head>
 <body class="cd">
-  <!-- Barra superior: marca, busca, indicadores, usuário -->
+  <!-- Ícones (SVG reaproveitados no menu) -->
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <defs>
+      <symbol id="i-mapa" viewBox="0 0 24 24"><path d="M9 4 3 6v14l6-2 6 2 6-2V4l-6 2-6-2Zm0 0v14m6-12v14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></symbol>
+      <symbol id="i-sirene" viewBox="0 0 24 24"><path d="M7 18v-6a5 5 0 0 1 10 0v6M5 18h14v3H5zM12 3v2M4.2 6.2l1.4 1.4M19.8 6.2l-1.4 1.4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+      <symbol id="i-viatura" viewBox="0 0 24 24"><path d="M3 16V8a1 1 0 0 1 1-1h10l4 4h2a1 1 0 0 1 1 1v4h-2M3 16h2m4 0h6M9 9v3m-1.5-1.5h3" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><circle cx="7" cy="17" r="2" fill="none" stroke="currentColor" stroke-width="1.8"/><circle cx="17" cy="17" r="2" fill="none" stroke="currentColor" stroke-width="1.8"/></symbol>
+      <symbol id="i-cadastro" viewBox="0 0 24 24"><path d="M4 5h16M4 12h16M4 19h10" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><circle cx="18" cy="19" r="2.2" fill="none" stroke="currentColor" stroke-width="1.8"/></symbol>
+      <symbol id="i-usuarios" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.2" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M3 20a6 6 0 0 1 12 0M16 4.5a3.2 3.2 0 0 1 0 6.3M18 14.5A6 6 0 0 1 21 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
+      <symbol id="i-graf" viewBox="0 0 24 24"><path d="M4 20V10m6 10V4m6 16v-7m4 7H2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
+      <symbol id="i-hist" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7M3 4v4h4M12 7v5l3 2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+      <symbol id="i-aud" viewBox="0 0 24 24"><path d="M12 3 4 6v6c0 4.5 3.4 8.3 8 9 4.6-.7 8-4.5 8-9V6l-8-3Z M9 12l2 2 4-4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"/></symbol>
+      <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
+    </defs>
+  </svg>
+
+  <!-- Cabeçalho -->
   <header class="cd-topo">
-    <div class="cd-marca" title="Central de Despacho — COBOM">
+    <a class="cd-marca" href="#" id="marca" title="Voltar ao mapa">
       <svg viewBox="0 0 32 32" width="30" height="30" aria-hidden="true"><path d="M16 2 4 7v8c0 7.5 5.1 13.4 12 15 6.9-1.6 12-7.5 12-15V7L16 2Z" fill="#c62828"/><path d="M14 9h4v5h5v4h-5v5h-4v-5H9v-4h5z" fill="#fff"/></svg>
-      <div><b>COBOM</b><span>Central de Despacho</span></div>
-    </div>
+      <span><b>COBOM</b><small>Central de Despacho</small></span>
+    </a>
 
     <div class="cd-busca" role="search">
       <svg class="cd-busca-icone" viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><circle cx="8.5" cy="8.5" r="6" fill="none" stroke="currentColor" stroke-width="2"/><path d="m13 13 5 5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
       <input id="busca" type="search" enterkeyhint="search" autocomplete="off" spellcheck="false"
-             placeholder="Endereço com número, CEP, coordenada ou link do Google Maps" aria-label="Buscar endereço">
-      <kbd class="cd-atalho">/</kbd>
+             placeholder="Buscar endereço, CEP, coordenada ou link do Google Maps" aria-label="Buscar endereço">
+      <kbd class="cd-atalho" title="Atalho: tecla /">/</kbd>
       <button type="button" class="cd-btn-marcar" id="btn-marcar" title="Marcar o local clicando no mapa">📍<span> Marcar no mapa</span></button>
       <div class="cd-sugestoes oculto" id="sugestoes" role="listbox"></div>
     </div>
 
-    <div class="cd-indicadores">
-      <button class="cd-ind" id="ind-abertas" title="Ocorrências aguardando despacho"><b id="n-abertas">0</b><span>aguardando</span></button>
-      <button class="cd-ind" id="ind-andamento" title="Ocorrências em andamento"><b id="n-andamento">0</b><span>em andamento</span></button>
-      <button class="cd-ind cd-ind-verde" id="ind-livres" title="Viaturas disponíveis"><b id="n-livres">0</b><span>viaturas livres</span></button>
+    <div class="cd-status" role="group" aria-label="Situação agora">
+      <button id="ind-abertas" title="Ocorrências aguardando despacho"><i class="pt vermelho"></i><b id="n-abertas">0</b><span>aguardando</span></button>
+      <button id="ind-andamento" title="Ocorrências em andamento"><i class="pt laranja"></i><b id="n-andamento">0</b><span>em curso</span></button>
+      <button id="ind-livres" title="Viaturas disponíveis para despacho"><i class="pt verde"></i><b id="n-livres">0</b><span>livres</span></button>
     </div>
 
-    <div class="cd-usuario">
-      <span class="cd-rede" id="estado-rede" title="Conexão em tempo real">ao vivo</span>
-      <a href="/gestao" id="link-gestao" class="oculto">Gestão</a>
-      <span class="cd-nome" id="nome-usuario"></span>
-      <button class="cd-link" id="btn-sair">Sair</button>
+    <span class="cd-rede" id="estado-rede" title="Conexão em tempo real">ao vivo</span>
+
+    <div class="cd-conta">
+      <button class="cd-avatar" id="btn-conta" aria-haspopup="menu" aria-expanded="false" title="Conta"><span id="iniciais">?</span></button>
+      <div class="cd-menu-conta oculto" id="menu-conta" role="menu">
+        <div class="cd-menu-quem"><b id="nome-usuario"></b><span id="papel-usuario"></span></div>
+        <a href="/guarnicao" role="menuitem">App da guarnição</a>
+        <button role="menuitem" id="btn-sair">Sair</button>
+      </div>
     </div>
   </header>
 
-  <main class="cd-palco">
-    <div id="mapa"></div>
+  <div class="cd-app">
+    <!-- Menu lateral: operação e gestão no mesmo app -->
+    <nav class="cd-trilho" aria-label="Menu">
+      <button data-ir="mapa" class="ativo" title="Despacho no mapa"><svg><use href="#i-mapa"/></svg><span>Despacho</span></button>
+      <button data-ir="ocorrencias" title="Ocorrências"><svg><use href="#i-sirene"/></svg><span>Ocorrências</span><i class="cd-badge" id="b-oc"></i></button>
+      <button data-ir="viaturas" title="Viaturas"><svg><use href="#i-viatura"/></svg><span>Viaturas</span></button>
+      <hr>
+      <button data-ir="historico" title="Histórico de ocorrências"><svg><use href="#i-hist"/></svg><span>Histórico</span></button>
+      <button data-ir="indicadores" title="Indicadores e tempos"><svg><use href="#i-graf"/></svg><span>Indicadores</span></button>
+      <button data-ir="cadastro-viaturas" data-gestor title="Cadastros: viaturas, bases, hospitais, naturezas"><svg><use href="#i-cadastro"/></svg><span>Cadastros</span></button>
+      <button data-ir="usuarios" data-gestor title="Usuários e papéis"><svg><use href="#i-usuarios"/></svg><span>Usuários</span></button>
+      <button data-ir="auditoria" data-gestor title="Auditoria"><svg><use href="#i-aud"/></svg><span>Auditoria</span></button>
+    </nav>
 
-    <!-- Painel esquerdo: ocorrências e viaturas -->
-    <aside class="cd-lista" id="painel-lista" aria-label="Ocorrências e viaturas">
-      <div class="cd-lista-topo">
-        <div class="cd-segmento" role="tablist">
-          <button role="tab" data-lista="ocorrencias" class="ativo">Ocorrências <i id="c-oc">0</i></button>
-          <button role="tab" data-lista="viaturas">Viaturas <i id="c-vt">0</i></button>
+    <main class="cd-palco">
+      <div id="mapa"></div>
+
+      <!-- Painel esquerdo: ocorrências e viaturas -->
+      <aside class="cd-lista" id="painel-lista" aria-label="Ocorrências e viaturas">
+        <div class="cd-lista-topo">
+          <div class="cd-segmento" role="tablist">
+            <button role="tab" data-lista="ocorrencias" class="ativo">Ocorrências <i id="c-oc">0</i></button>
+            <button role="tab" data-lista="viaturas">Viaturas <i id="c-vt">0</i></button>
+          </div>
+          <button class="cd-icone" id="btn-recolher" title="Recolher painel" aria-label="Recolher painel">‹</button>
         </div>
-        <button class="cd-icone" id="btn-recolher" title="Recolher painel" aria-label="Recolher painel">‹</button>
-      </div>
-      <div class="cd-lista-corpo" id="lista"></div>
-    </aside>
-    <button class="cd-abrir-lista oculto" id="btn-abrir-lista" title="Mostrar ocorrências e viaturas">☰ Ocorrências e viaturas</button>
+        <div class="cd-lista-corpo" id="lista"></div>
+      </aside>
+      <button class="cd-abrir-lista oculto" id="btn-abrir-lista" title="Mostrar ocorrências e viaturas">☰ Ocorrências e viaturas</button>
 
-    <!-- Painel direito: contexto (novo atendimento / ocorrência / viatura) -->
-    <section class="cd-contexto oculto" id="contexto" aria-live="polite">
-      <div class="cd-contexto-alca" id="contexto-alca" aria-hidden="true"></div>
-      <div class="cd-contexto-conteudo" id="contexto-conteudo"></div>
-    </section>
+      <!-- Painel direito: novo atendimento / ocorrência / viatura -->
+      <section class="cd-contexto oculto" id="contexto" aria-live="polite">
+        <div class="cd-contexto-alca" id="contexto-alca" aria-hidden="true"></div>
+        <div class="cd-contexto-conteudo" id="contexto-conteudo"></div>
+      </section>
 
-    <!-- Legenda das viaturas -->
-    <div class="cd-legenda" id="legenda"></div>
-    <div class="cd-dica-marcar oculto" id="dica-marcar">Clique no mapa para marcar o local da ocorrência · <button id="cancelar-marcar">cancelar</button></div>
-  </main>
+      <!-- Módulos de gestão: abrem por cima do mapa, dentro do mesmo app -->
+      <section class="cd-modulo oculto" id="modulo" aria-label="Gestão">
+        <header class="cd-modulo-topo">
+          <div><div class="cd-modulo-sobre" id="modulo-sobre">Gestão</div><h2 id="modulo-titulo"></h2></div>
+          <nav class="cd-modulo-abas" id="modulo-abas"></nav>
+          <button class="botao secundario" id="modulo-fechar">✕ Voltar ao mapa</button>
+        </header>
+        <div class="cd-modulo-corpo" id="modulo-corpo"></div>
+      </section>
 
-  <!-- Navegação no celular -->
+      <div class="cd-legenda" id="legenda"></div>
+      <div class="cd-dica-marcar oculto" id="dica-marcar">Clique no mapa para marcar o local da ocorrência · <button id="cancelar-marcar">cancelar</button></div>
+    </main>
+  </div>
+
+  <!-- Celular: navegação de baixo -->
   <nav class="cd-nav" aria-label="Navegação">
-    <button data-nav="mapa" class="ativo"><span>🗺️</span>Mapa</button>
-    <button data-nav="ocorrencias"><span>🚨</span>Ocorrências <i id="c-oc-m">0</i></button>
-    <button data-nav="viaturas"><span>🚑</span>Viaturas <i id="c-vt-m">0</i></button>
+    <button data-nav="mapa" class="ativo"><svg><use href="#i-mapa"/></svg>Mapa</button>
+    <button data-nav="ocorrencias"><svg><use href="#i-sirene"/></svg>Ocorrências <i id="c-oc-m">0</i></button>
+    <button data-nav="viaturas"><svg><use href="#i-viatura"/></svg>Viaturas <i id="c-vt-m">0</i></button>
+    <button data-nav="menu"><svg><use href="#i-menu"/></svg>Menu</button>
   </nav>
+  <div class="cd-folha oculto" id="folha-menu" role="menu"></div>
 
   <script type="module" src="/js/central.js"></script>
 </body>

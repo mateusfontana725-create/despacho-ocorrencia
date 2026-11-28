@@ -24,7 +24,7 @@ Sem internet, cada toque vai para uma fila no aparelho, com a hora real do toque
 | `/` | todos | Login (e-mail e senha) |
 | `/central` | atendente, despachante, gestor | **Console de despacho**: mapa em tela cheia; busca de endereço em destaque (endereço com número, CEP, coordenada ou **link do Google Maps**); painel de ocorrências e viaturas à esquerda; painel de contexto à direita (novo atendimento → confere o ponto → escolhe a viatura pela mais rápida → **Despachar**); rota da viatura até o local no mapa; guarnição vinculada a cada viatura; etapas da ocorrência; aceite com QAP; cancelamento; registro via rádio |
 | `/guarnicao` | guarnição (e gestor) | Turno e equipe, disponível/indisponível, chamado com alarme, rota, botões de cada etapa, desfecho, fila sem internet |
-| `/gestao` | gestor | Viaturas, bases, hospitais, naturezas, usuários e papéis, indicadores (média e P90), histórico, auditoria |
+| (dentro da Central) | gestor (cadastros, usuários, auditoria); todos da central (histórico, indicadores) | **Menu lateral do mapa**: Histórico, Indicadores, Cadastros (viaturas, bases, hospitais, naturezas), Usuários e Auditoria abrem por cima do mapa, sem sair do app. O endereço antigo `/gestao` redireciona para cá. |
 | `/ficha?id=…` | central | Ficha da ocorrência para imprimir ou salvar em PDF (dados, trajeto no mapa, despachos, tempos, linha do tempo) |
 
 ## Estrutura
@@ -87,7 +87,7 @@ Importe este repositório na Vercel (Framework Preset: **Other**, sem comando de
 
 Depois de salvar as variáveis, faça um **Redeploy**.
 
-### 3. Primeiros cadastros (na tela `/gestao`)
+### 3. Primeiros cadastros (Central → menu lateral → Cadastros)
 
 1. **Bases** e **Hospitais**, com coordenada. O botão “Buscar coordenada pelo endereço” preenche a coordenada.
 2. **Viaturas**: prefixo (USA-01, USB-03…), tipo e base.

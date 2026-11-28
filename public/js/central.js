@@ -11,6 +11,7 @@ import {
   proximaAcaoGuarnicao, emAndamento, novoClientId,
 } from './regras.js';
 import { criarMapa, iconeOcorrencia, iconeLugar, iconeNovoPonto, buscarRota } from './mapa.js';
+import { criarGestao } from './gestao-modulos.js';
 
 const { sb, perfil, config } = await exigirLogin(['atendente', 'despachante', 'gestor']);
 const LIMITE_ACEITE = config.alertaAceiteSeg || 120;
@@ -69,10 +70,23 @@ function guarnicao(v) {
   return { t, equipe, aparelhos, resumo, semApp: v.situacao !== 'fora_de_servico' && !aparelhos };
 }
 
-// ===================================================================== barra superior
-$('#nome-usuario').textContent = `${perfil.nome || ''} · ${perfil.papel}`;
-if (ehGestor) $('#link-gestao').classList.remove('oculto');
+// ===================================================================== cabeçalho e conta
+const PAPEL_ROTULO = { atendente: 'Atendente', despachante: 'Despachante', gestor: 'Gestor', guarnicao: 'Guarnição' };
+$('#nome-usuario').textContent = perfil.nome || perfil.email || 'Usuário';
+$('#papel-usuario').textContent = `${PAPEL_ROTULO[perfil.papel] || perfil.papel}${perfil.unidade ? ' · ' + perfil.unidade : ''}`;
+$('#iniciais').textContent = (perfil.nome || perfil.email || '?').split(/[\s.@]+/).filter(Boolean).slice(0, 2).map((x) => x[0].toUpperCase()).join('');
 $('#btn-sair').onclick = sair;
+const menuConta = $('#menu-conta');
+$('#btn-conta').onclick = (ev) => {
+  ev.stopPropagation();
+  const abrir = menuConta.classList.contains('oculto');
+  menuConta.classList.toggle('oculto', !abrir);
+  $('#btn-conta').setAttribute('aria-expanded', String(abrir));
+};
+document.addEventListener('click', (ev) => {
+  if (!ev.target.closest('.cd-conta')) { menuConta.classList.add('oculto'); $('#btn-conta').setAttribute('aria-expanded', 'false'); }
+});
+$('#marca').onclick = (ev) => { ev.preventDefault(); fecharModulo(); };
 document.addEventListener('pointerdown', liberarSom, { once: true });
 $('#ind-abertas').onclick = () => mostrarLista('ocorrencias');
 $('#ind-andamento').onclick = () => mostrarLista('ocorrencias');
@@ -302,6 +316,7 @@ function renderIndicadores() {
   $('#n-abertas').textContent = abertas;
   $('#n-andamento').textContent = ativas.length - abertas;
   $('#n-livres').textContent = livres;
+  $('#b-oc').textContent = abertas || '';
   $('#ind-abertas').classList.toggle('alerta', abertas > 0);
   $('#ind-andamento').classList.toggle('alerta', semAceite);
   for (const [id, n, alerta] of [['c-oc', ativas.length, abertas > 0 || semAceite], ['c-oc-m', ativas.length, abertas > 0 || semAceite], ['c-vt', livres, false], ['c-vt-m', livres, false]]) {
@@ -326,6 +341,7 @@ function mostrarLista(qual, trocarNav = true) {
   document.body.classList.remove('lista-recolhida');
   $('#btn-abrir-lista').classList.add('oculto');
   $$('.cd-segmento button').forEach((b) => b.classList.toggle('ativo', b.dataset.lista === qual));
+  if (typeof marcarTrilho === 'function' && !moduloAtual) marcarTrilho(qual);
   if (trocarNav && ehCelular()) definirNav(qual);
   renderLista();
 }
@@ -383,7 +399,7 @@ function renderLista() {
   } else {
     const vts = [...E.viaturas].sort((a, b) => a.prefixo.localeCompare(b.prefixo));
     html += `<div class="cd-resumo">${GRUPOS_VT.map((g) => `<button data-filtro="${g.chave}" class="${E.filtroVt === g.chave ? 'ativo' : ''}" style="--c:${g.cor}"><b>${vts.filter(g.f).length}</b><span>${g.rotulo}</span></button>`).join('')}</div>`;
-    if (ehGestor) html += '<div style="display:flex;gap:6px;margin:6px 0 2px"><button class="botao secundario pequeno" data-cadastrar>＋ Cadastrar viatura</button><a class="botao secundario pequeno" href="/gestao#viaturas">Cadastros</a></div>';
+    if (ehGestor) html += '<div style="display:flex;gap:6px;margin:6px 0 2px"><button class="botao secundario pequeno" data-cadastrar>＋ Cadastrar viatura</button><button class="botao secundario pequeno" data-modulo="cadastro-viaturas">Cadastros</button></div>';
     if (!vts.length) html += `<div class="cd-vazio"><b>Nenhuma viatura cadastrada</b>${ehGestor ? 'Use “Cadastrar viatura”.' : 'Peça ao gestor para cadastrar.'}</div>`;
     for (const g of GRUPOS_VT) {
       if (E.filtroVt && E.filtroVt !== g.chave) continue;
@@ -399,6 +415,7 @@ function renderLista() {
   if (be) be.onclick = () => { E.verEncerradas = !E.verEncerradas; renderLista(); };
   const bc = $('[data-cadastrar]', caixa);
   if (bc) bc.onclick = abrirCadastroViatura;
+  $$('[data-modulo]', caixa).forEach((b) => { b.onclick = () => abrirModulo(b.dataset.modulo); });
 }
 
 // ===================================================================== painel de contexto (direita)
@@ -884,7 +901,7 @@ function renderCadastroViatura() {
     <label class="cd-campo">Tipo<select name="tipo">${Object.entries(TIPOS_VIATURA).map(([k, t]) => `<option value="${k}">${esc(t)}</option>`).join('')}</select></label>
     <label class="cd-campo">Base<select name="base"><option value="">— sem base —</option>${E.bases.map((b) => `<option value="${b.id}">${esc(b.nome)}</option>`).join('')}</select></label>
     <label class="cd-campo" style="display:flex;gap:8px;align-items:center;color:var(--texto)"><input type="checkbox" name="servico" checked style="width:auto;margin:0"> Já colocar em serviço</label>
-    <p class="suave" style="font-size:.82rem">A base mostra a viatura no mapa antes do primeiro toque com GPS. Bases e hospitais: <a href="/gestao#bases">Gestão</a>.</p>
+    <p class="suave" style="font-size:.82rem">A base mostra a viatura no mapa antes do primeiro toque com GPS. Bases e hospitais: <a href="#cadastro-bases">Cadastros</a>.</p>
   </form></div><div class="cd-rodape"><button class="cd-btn-principal" form="form-vt" type="submit">Salvar viatura</button></div>`;
   ligarFechar();
   const f = $('#form-vt');
@@ -1097,15 +1114,111 @@ function definirNav(qual) {
   if (qual !== 'mapa') { E.lista = qual; $$('.cd-segmento button').forEach((b) => b.classList.toggle('ativo', b.dataset.lista === qual)); renderLista(); }
   setTimeout(() => mapa.invalidateSize(), 60);
 }
-$$('.cd-nav button').forEach((b) => { b.onclick = () => definirNav(b.dataset.nav); });
+$$('.cd-nav button').forEach((b) => {
+  b.onclick = () => {
+    if (b.dataset.nav === 'menu') { alternarFolha(); return; }
+    fecharFolha();
+    fecharModulo();
+    definirNav(b.dataset.nav);
+  };
+});
 document.body.dataset.nav = 'mapa';
+
+// ===================================================================== menu lateral e módulos de gestão (dentro da Central)
+const MODULOS = {
+  'cadastro-viaturas': { titulo: 'Cadastros', aba: 'viaturas', grupo: 'cadastro', gestor: true },
+  'cadastro-bases': { titulo: 'Cadastros', aba: 'bases', grupo: 'cadastro', gestor: true },
+  'cadastro-hospitais': { titulo: 'Cadastros', aba: 'hospitais', grupo: 'cadastro', gestor: true },
+  'cadastro-naturezas': { titulo: 'Cadastros', aba: 'naturezas', grupo: 'cadastro', gestor: true },
+  usuarios: { titulo: 'Usuários e papéis', aba: 'usuarios', gestor: true },
+  indicadores: { titulo: 'Indicadores e tempos', aba: 'indicadores' },
+  historico: { titulo: 'Histórico de ocorrências', aba: 'ocorrencias' },
+  auditoria: { titulo: 'Auditoria', aba: 'auditoria', gestor: true },
+};
+const ABAS_CADASTRO = [['cadastro-viaturas', 'Viaturas'], ['cadastro-bases', 'Bases'], ['cadastro-hospitais', 'Hospitais'], ['cadastro-naturezas', 'Naturezas']];
+const modulo = $('#modulo');
+const gestao = criarGestao({
+  sb, config, conteudo: $('#modulo-corpo'),
+  aoMudar: () => { carregarCadastros().then(recarregar).catch(() => {}); },
+  aoAbrirOcorrencia: (id) => { fecharModulo(); abrirOcorrencia(id); },
+});
+let moduloAtual = null;
+
+if (!ehGestor) $$('[data-gestor]').forEach((b) => b.remove());
+
+function marcarTrilho(chave) {
+  const alvo = chave?.startsWith('cadastro-') ? 'cadastro-viaturas' : chave;
+  $$('.cd-trilho button').forEach((b) => b.classList.toggle('ativo', b.dataset.ir === alvo));
+}
+
+function abrirModulo(chave) {
+  const m = MODULOS[chave];
+  if (!m) return;
+  if (m.gestor && !ehGestor) { aviso('Disponível só para o gestor.', 'alerta'); return; }
+  moduloAtual = chave;
+  fecharFolha();
+  $('#modulo-titulo').textContent = m.titulo;
+  $('#modulo-sobre').textContent = m.grupo === 'cadastro' || m.gestor ? 'Gestão' : 'Consulta';
+  $('#modulo-abas').innerHTML = m.grupo === 'cadastro'
+    ? ABAS_CADASTRO.map(([k, r]) => `<button data-aba-mod="${k}" class="${k === chave ? 'ativo' : ''}">${r}</button>`).join('') : '';
+  $$('[data-aba-mod]').forEach((b) => { b.onclick = () => abrirModulo(b.dataset.abaMod); });
+  modulo.classList.remove('oculto');
+  document.body.classList.add('modulo-aberto');
+  marcarTrilho(chave);
+  if (location.hash !== '#' + chave) history.replaceState(null, '', '#' + chave);
+  gestao.abrir(m.aba);
+}
+
+function fecharModulo() {
+  if (!moduloAtual) return;
+  moduloAtual = null;
+  modulo.classList.add('oculto');
+  document.body.classList.remove('modulo-aberto');
+  marcarTrilho('mapa');
+  history.replaceState(null, '', location.pathname + location.search);
+  setTimeout(() => mapa.invalidateSize(), 60);
+}
+$('#modulo-fechar').onclick = fecharModulo;
+window.addEventListener('hashchange', () => { const k = location.hash.slice(1); if (MODULOS[k]) abrirModulo(k); });
+
+$$('.cd-trilho button').forEach((b) => {
+  b.onclick = () => {
+    const ir = b.dataset.ir;
+    if (ir === 'mapa') { fecharModulo(); return; }
+    if (ir === 'ocorrencias' || ir === 'viaturas') {
+      fecharModulo();
+      if (ir === 'viaturas') E.filtroVt = null;
+      mostrarLista(ir);
+      marcarTrilho(ir);
+      return;
+    }
+    abrirModulo(ir);
+  };
+});
+
+// Celular: folha de menu com as mesmas opções do menu lateral
+const folha = $('#folha-menu');
+function alternarFolha() {
+  if (!folha.classList.contains('oculto')) { fecharFolha(); return; }
+  const item = (chave, icone, rotulo) => `<button data-folha="${chave}"><svg><use href="#${icone}"/></svg>${rotulo}</button>`;
+  folha.innerHTML = '<div class="titulo-folha">Consulta</div>'
+    + item('historico', 'i-hist', 'Histórico de ocorrências') + item('indicadores', 'i-graf', 'Indicadores e tempos')
+    + (ehGestor ? '<div class="titulo-folha">Gestão</div>' + item('cadastro-viaturas', 'i-cadastro', 'Cadastros') + item('usuarios', 'i-usuarios', 'Usuários e papéis') + item('auditoria', 'i-aud', 'Auditoria') : '')
+    + `<div class="titulo-folha">${esc(perfil.nome || 'Conta')}</div><a href="/guarnicao">App da guarnição</a><button data-folha="sair">Sair</button>`;
+  $$('[data-folha]', folha).forEach((b) => {
+    b.onclick = () => { if (b.dataset.folha === 'sair') sair(); else abrirModulo(b.dataset.folha); };
+  });
+  folha.classList.remove('oculto');
+  $$('.cd-nav button').forEach((b) => b.classList.toggle('ativo', b.dataset.nav === 'menu'));
+}
+function fecharFolha() { folha.classList.add('oculto'); }
 
 // ===================================================================== atalhos de teclado
 document.addEventListener('keydown', (ev) => {
   const digitando = ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName);
   if (ev.key === '/' && !digitando) { ev.preventDefault(); campo.focus(); campo.select(); }
   if (ev.key === 'Escape' && !digitando && !document.querySelector('dialog[open]')) {
-    if (E.marcando) pararMarcacao(); else if (E.ctx) fecharContexto();
+    if (moduloAtual) fecharModulo(); else if (E.marcando) pararMarcacao(); else if (E.ctx) fecharContexto();
   }
 });
 
@@ -1136,6 +1249,8 @@ try {
   await recarregar();
   const id = new URLSearchParams(location.search).get('ocorrencia');
   if (id) abrirOcorrencia(id);
+  const chave = location.hash.slice(1);
+  if (MODULOS[chave]) abrirModulo(chave);
 } catch (e) {
   avisoErro(e);
 }
