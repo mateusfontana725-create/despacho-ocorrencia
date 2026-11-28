@@ -1,6 +1,6 @@
 // Service worker: guarda as telas e scripts para a guarnição abrir o app mesmo sem internet.
 // Rede primeiro (sempre a versão mais nova); cache só quando a rede falha. Dados do Supabase nunca vão para o cache.
-const CACHE = 'despacho-v1';
+const CACHE = 'despacho-v2';
 const CACHE_MAPA = 'despacho-mapa-v1';
 const LIMITE_AZULEJOS = 1500;
 
@@ -18,7 +18,7 @@ const ARQUIVOS = [
   '/', '/index.html', '/guarnicao', '/guarnicao.html', '/central', '/central.html',
   '/css/estilo.css', '/js/supa.js', '/js/erros.js', '/js/fila.js', '/js/regras.js', '/js/mapa.js',
   '/js/guarnicao.js', '/js/central.js', '/icone.svg', '/manifest.json',
-  'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js',
+  'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.118.0/dist/umd/supabase.js',
   'https://unpkg.com/leaflet@1.9.4/dist/leaflet.js',
   'https://unpkg.com/leaflet@1.9.4/dist/leaflet.css',
 ];

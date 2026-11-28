@@ -28,9 +28,12 @@ export default async function handler(req, res) {
   if (!g.ok || (await g.json()) !== true) return enviarJson(res, 403, { erro: 'Só o gestor cria usuários.' });
 
   // 2) cria o login (se já existir, segue e só define o papel)
+  // Chave nova (sb_secret_...) vai só no apikey; chave legada (eyJ...) também como Bearer.
+  const cabecalhosServico = { apikey: servico, 'Content-Type': 'application/json' };
+  if (!servico.startsWith('sb_')) cabecalhosServico.Authorization = `Bearer ${servico}`;
   const c = await fetch(`${url}/auth/v1/admin/users`, {
     method: 'POST',
-    headers: { apikey: servico, Authorization: `Bearer ${servico}`, 'Content-Type': 'application/json' },
+    headers: cabecalhosServico,
     body: JSON.stringify({ email: String(email).trim().toLowerCase(), password: String(senha), email_confirm: true, user_metadata: { nome } }),
   });
   let jaExistia = false;

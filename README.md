@@ -59,7 +59,7 @@ testes/            node --test: regras, fila e schema num Postgres real (PGlite)
    on conflict (usuario_id) do update set papel = 'gestor', ativo = true;
    ```
 
-5. Em **Project Settings → API**, copie a **Project URL** e a chave **anon public** (ou *publishable*). Se for usar a criação de login pela tela de gestão, copie também a **service_role** (ou *secret*).
+5. Em **Project Settings → Data API**, copie a **Project URL**. Em **Project Settings → API Keys**, copie a **Publishable key** (`sb_publishable_…`) e, se for criar logins pela tela de gestão, a **Secret key** (`sb_secret_…`). As chaves legadas `anon` e `service_role` (`eyJ…`) também funcionam.
 6. Opcional: em **Authentication → Sign In / Providers**, desligue **Allow new users to sign up**. Assim só o gestor cria contas.
 
 O Realtime já fica ligado pelo script (as tabelas entram na publicação `supabase_realtime`).
@@ -71,8 +71,8 @@ Importe este repositório na Vercel (Framework Preset: **Other**, sem comando de
 | Variável | Obrigatória | Valor |
 |---|---|---|
 | `SUPABASE_URL` | sim | Project URL do Supabase |
-| `SUPABASE_ANON_KEY` | sim | chave anon / publishable |
-| `SUPABASE_SERVICE_ROLE_KEY` | não | service_role / secret. Só se quiser criar logins pela tela de gestão. **É secreta:** nunca vai para o navegador nem para o git |
+| `SUPABASE_ANON_KEY` | sim | Publishable key (`sb_publishable_…`) ou anon legada (`eyJ…`) |
+| `SUPABASE_SERVICE_ROLE_KEY` | não | Secret key (`sb_secret_…`) ou service_role legada (`eyJ…`). Só se quiser criar logins pela tela de gestão. **É secreta:** nunca vai para o navegador nem para o git |
 | `MAPA_CENTRO` | não | centro inicial do mapa, `lat,lng` (padrão Curitiba: `-25.4284,-49.2733`) |
 | `MAPA_ZOOM` | não | zoom inicial (padrão `12`) |
 | `ALERTA_ACEITE_SEG` | não | segundos até alertar despacho sem aceite (padrão `120`) |
