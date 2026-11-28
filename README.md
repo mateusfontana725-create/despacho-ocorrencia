@@ -1,0 +1,143 @@
+# Despacho COBOM
+
+Aplicativo de **despacho de ambulâncias e viaturas** do COBOM: a central cadastra a ocorrência no mapa e despacha a viatura; a guarnição recebe o chamado no tablet ou celular, vê a rota e registra cada etapa com um toque, até o desfecho.
+
+> **Não há rastreio contínuo de GPS.** A posição da viatura só é gravada no momento de cada toque (abrir turno, aceitar, cheguei no local, saí do local, cheguei no hospital). Isso basta para montar o trajeto da ocorrência e para sugerir a viatura mais próxima.
+
+## Fluxo
+
+1. O COBOM recebe a ligação e cadastra a ocorrência (busca o endereço no mapa e arrasta o marcador para corrigir).
+2. O COBOM despacha uma viatura. O app sugere as viaturas disponíveis por tempo de rota, mas **nada é despachado sem confirmação**.
+3. A guarnição recebe o chamado com alarme e toca em **Aceitar** ou **Recusar** (com motivo). Na recusa, a ocorrência volta para a fila.
+4. A guarnição vê a rota e pode abrir no **Google Maps** ou no **Waze**. Ao chegar, toca em **Cheguei no local**.
+5. Registra o desfecho: encaminhado ao hospital, atendido no local, recusou atendimento, óbito, sem vítima no local, trote ou cancelado.
+6. Se encaminhou: toca em **Cheguei no hospital** e depois em **Liberado**. A viatura volta a ficar disponível.
+
+Sem internet, cada toque vai para uma fila no aparelho, com a hora real do toque, e é enviado em ordem quando a rede volta. O banco ignora toques repetidos (pelo `client_id`).
+
+## Telas
+
+| Tela | Para quem | O que faz |
+|---|---|---|
+| `/` | todos | Login (e-mail e senha) |
+| `/central` | atendente, despachante, gestor | Mapa, busca de endereço, nova ocorrência, fila com tempo correndo, viaturas, despacho, alerta de despacho sem aceite, cancelamento, registro via rádio |
+| `/guarnicao` | guarnição (e gestor) | Turno e equipe, disponível/indisponível, chamado com alarme, rota, botões de cada etapa, desfecho, fila sem internet |
+| `/gestao` | gestor | Viaturas, bases, hospitais, naturezas, usuários e papéis, indicadores (média e P90), histórico, auditoria |
+| `/ficha?id=…` | central | Ficha da ocorrência para imprimir ou salvar em PDF (dados, trajeto no mapa, despachos, tempos, linha do tempo) |
+
+## Estrutura
+
+```
+public/            páginas estáticas (HTML/CSS/JS, sem build)
+  js/regras.js     situações, transições, sugestão, tempos (puro, testado)
+  js/fila.js       fila sem internet (pura, testada)
+  js/central.js, guarnicao.js, gestao.js, ficha.js
+api/               funções da Vercel (Node)
+  config.js        entrega ao navegador a URL e a chave pública do Supabase
+  geocodificar.js  busca de endereço (Nominatim por padrão; Mapbox ou Google por variável)
+  rota.js          rota de carro (OSRM)
+  usuarios.js      gestor cria login + papel (opcional; precisa da service role)
+lib/               código compartilhado das funções
+supabase/
+  migracoes/       001_inicial.sql (tabelas, RPCs, RLS), 002_dados_iniciais.sql (naturezas)
+  schema.sql       as migrações juntas num arquivo só (npm run schema)
+testes/            node --test: regras, fila e schema num Postgres real (PGlite)
+```
+
+## Como colocar no ar
+
+### 1. Supabase (projeto novo)
+
+1. Em <https://supabase.com/dashboard> crie um **projeto novo** (o banco começa vazio).
+2. Abra **SQL Editor → New query**, cole o conteúdo de [`supabase/schema.sql`](supabase/schema.sql) e clique em **Run**. Pode rodar de novo quando quiser: o script não quebra nada que já existe.
+3. Em **Authentication → Users → Add user → Create new user**, crie o seu login com e-mail e senha e marque **Auto Confirm User**.
+4. Torne esse login o primeiro gestor. No SQL Editor, troque o e-mail e rode:
+
+   ```sql
+   insert into public.usuarios_papeis (usuario_id, nome, email, papel)
+   select id, 'Seu Nome', email, 'gestor' from auth.users where email = 'seu@email.com'
+   on conflict (usuario_id) do update set papel = 'gestor', ativo = true;
+   ```
+
+5. Em **Project Settings → API**, copie a **Project URL** e a chave **anon public** (ou *publishable*). Se for usar a criação de login pela tela de gestão, copie também a **service_role** (ou *secret*).
+6. Opcional: em **Authentication → Sign In / Providers**, desligue **Allow new users to sign up**. Assim só o gestor cria contas.
+
+O Realtime já fica ligado pelo script (as tabelas entram na publicação `supabase_realtime`).
+
+### 2. Vercel
+
+Importe este repositório na Vercel (Framework Preset: **Other**, sem comando de build). Em **Settings → Environment Variables**, cadastre:
+
+| Variável | Obrigatória | Valor |
+|---|---|---|
+| `SUPABASE_URL` | sim | Project URL do Supabase |
+| `SUPABASE_ANON_KEY` | sim | chave anon / publishable |
+| `SUPABASE_SERVICE_ROLE_KEY` | não | service_role / secret. Só se quiser criar logins pela tela de gestão. **É secreta:** nunca vai para o navegador nem para o git |
+| `MAPA_CENTRO` | não | centro inicial do mapa, `lat,lng` (padrão Curitiba: `-25.4284,-49.2733`) |
+| `MAPA_ZOOM` | não | zoom inicial (padrão `12`) |
+| `ALERTA_ACEITE_SEG` | não | segundos até alertar despacho sem aceite (padrão `120`) |
+| `GEOCODER_PROVIDER` | não | `nominatim` (padrão), `mapbox` ou `google` |
+| `GEOCODER_API_KEY` | só com mapbox ou google | chave do provedor |
+| `GEOCODER_VIEWBOX` | não | prioriza resultados numa área, ex. Paraná: `-54.62,-22.51,-48.02,-26.72` |
+| `NOMINATIM_EMAIL` | não | e-mail de contato pedido pela política do Nominatim |
+| `ROTA_URL` | não | servidor OSRM (padrão: o público, só para testes) |
+
+Depois de salvar as variáveis, faça um **Redeploy**.
+
+### 3. Primeiros cadastros (na tela `/gestao`)
+
+1. **Bases** e **Hospitais**, com coordenada. O botão “Buscar coordenada pelo endereço” preenche a coordenada.
+2. **Viaturas**: prefixo (USA-01, USB-03…), tipo e base.
+3. **Naturezas**: já vêm 16 prontas; edite à vontade.
+4. **Usuários**: crie o login no Supabase (ou direto na gestão, se configurou a service role) e defina o papel: atendente, despachante, guarnição ou gestor. A guarnição pode ter um login por pessoa ou um login por viatura.
+
+## Roteiro de teste manual
+
+Use duas janelas: o computador com a central e o celular (ou uma janela anônima) com a guarnição.
+
+1. **Guarnição:** entre, escolha a viatura, informe a equipe e toque em **Abrir turno**. Na central, a viatura aparece como *Disponível*.
+2. **Central:** clique em **+ Novo atendimento** (ou F2), busque um endereço, arraste o marcador, escolha a natureza e clique em **Criar ocorrência**.
+3. **Central:** na ocorrência, veja as viaturas sugeridas e clique em **Despachar**.
+4. **Guarnição:** o alarme toca. Teste **Recusar** e confirme que a central é avisada e a ocorrência volta para a fila. Despache de novo e toque em **Aceitar**.
+5. **Guarnição:** veja a rota, abra no Google Maps ou no Waze e toque em **Cheguei no local**.
+6. **Guarnição:** registre **Encaminhado ao hospital** e escolha o hospital. Depois toque em **Cheguei no hospital** e em **Liberado**.
+7. **Sem internet:** com o celular em modo avião, toque numa etapa. Aparece “toque guardado”. Volte a rede e o toque é enviado, com a hora real.
+8. **Central:** abra **Ficha / PDF** da ocorrência. **Gestão → Indicadores** mostra os tempos.
+9. Deixe um despacho sem aceite por 2 minutos: a central apita e destaca a ocorrência.
+
+## Segurança
+
+- RLS ligado em **todas** as tabelas. O navegador só lê o que o papel permite. A guarnição só vê a ocorrência despachada para a própria viatura.
+- Nenhum `insert`, `update` ou `delete` direto do aparelho: toda escrita passa por RPC `SECURITY DEFINER` com `search_path` fixo e checagem de papel (`criar_ocorrencia`, `despachar`, `responder_despacho`, `registrar_evento`, `encerrar_ocorrencia`, `cancelar_ocorrencia`, `abrir_turno`, `encerrar_turno`, `definir_situacao_viatura`, `salvar_*`, `definir_papel`).
+- As passagens de situação são conferidas no banco (`proxima_situacao`). Por exemplo, não dá para ir de “despachada” direto para “no hospital”.
+- Trava por `client_id` com `pg_advisory_xact_lock`: o mesmo toque reenviado nunca duplica.
+- Nada é apagado: o cancelamento guarda o motivo. A auditoria registra quem fez o quê, com a hora do aparelho e a hora do servidor.
+- Erros das RPCs têm código próprio (`E_…`), traduzido para português em `public/js/erros.js`.
+
+## Desenvolvimento
+
+```bash
+npm install
+npm test        # regras, fila e schema num Postgres real (PGlite)
+npm run schema  # remonta supabase/schema.sql a partir das migrações
+npm run dev     # servidor local em http://localhost:3000 (lê o .env; veja .env.exemplo)
+```
+
+Para mudar o banco, crie `supabase/migracoes/003_….sql` (idempotente), rode `npm run schema` e rode o novo trecho no SQL Editor.
+
+## Decisões tomadas (das “decisões em aberto” do documento)
+
+- **Login:** individual, por e-mail. Um login por viatura também funciona; vários aparelhos podem entrar no mesmo turno.
+- **Prioridade:** por cor (vermelha, amarela, verde), com valor padrão vindo da natureza.
+- **Desfechos:** lista fechada de 7. Só “Encaminhado ao hospital” exige hospital e passa pelas etapas de hospital.
+- **Paciente (LGPD):** o app não guarda nome, idade nem queixa do paciente. Guarda só o relato livre e o telefone do solicitante, e a guarnição vê apenas a ocorrência da própria viatura.
+- **Central pode registrar via rádio** (aceite, chegada, desfecho…) quando a guarnição não consegue tocar no app. Fica registrado quem fez.
+- **Uma viatura por ocorrência** (MVP). Várias viaturas na mesma ocorrência ficam para a próxima etapa, sem refazer o banco.
+
+## Próximos passos sugeridos
+
+- Várias viaturas na mesma ocorrência; juntar ocorrências duplicadas.
+- Mensagens entre a central e a guarnição.
+- Cadastro por voz com IA (o atendente sempre confere antes de salvar).
+- App Android (WebView da guarnição) para alarme com a tela bloqueada.
+- Arquivamento de ocorrências antigas; relatório do turno em PDF.

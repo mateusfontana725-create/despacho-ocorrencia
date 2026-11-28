@@ -1,0 +1,16 @@
+{
+  "name": "despacho-cobom",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Despacho de ambulâncias e viaturas do COBOM",
+  "scripts": {
+    "test": "node --test testes/*.test.js",
+    "dev": "node scripts/servidor-local.js",
+    "schema": "node scripts/montar-schema.js"
+  },
+  "engines": { "node": ">=18" },
+  "devDependencies": {
+    "@electric-sql/pglite": "0.2.17"
+  }
+}

@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Central COBOM — Despacho</title>
+  <meta name="theme-color" content="#1b1f24">
+  <link rel="icon" href="/icone.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+  <link rel="stylesheet" href="/css/estilo.css">
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+</head>
+<body>
+  <div class="central">
+    <header class="topo">
+      <div class="marca">🚑 COBOM <span>Despacho</span></div>
+      <button class="botao pequeno" id="btn-novo" title="Novo atendimento (F2)">+ Novo atendimento</button>
+      <div class="busca">
+        <input id="busca" type="search" placeholder="Buscar endereço… (ou clique com o botão direito no mapa)" autocomplete="off" aria-label="Buscar endereço">
+        <div class="sugestoes oculto" id="sugestoes" role="listbox"></div>
+      </div>
+      <div class="espaco"></div>
+      <span class="estado-rede" id="estado-rede">ao vivo</span>
+      <a href="/gestao" id="link-gestao" class="oculto">Gestão</a>
+      <span class="usuario" id="nome-usuario"></span>
+      <button class="link" id="btn-sair">Sair</button>
+    </header>
+    <div class="central-corpo">
+      <aside class="lateral">
+        <nav class="abas" role="tablist">
+          <button class="ativa" data-aba="fila">Fila <span class="contador" id="cont-fila">0</span></button>
+          <button data-aba="viaturas">Viaturas <span class="contador" id="cont-viaturas">0</span></button>
+          <button data-aba="encerradas">Encerradas</button>
+        </nav>
+        <div class="lista" id="lista"></div>
+      </aside>
+      <div id="mapa"></div>
+      <section class="painel-direito oculto" id="painel">
+        <header><h2 id="painel-titulo"></h2><button class="fechar" id="painel-fechar" aria-label="Fechar">×</button></header>
+        <div class="conteudo" id="painel-conteudo"></div>
+      </section>
+    </div>
+  </div>
+  <script type="module" src="/js/central.js"></script>
+</body>
+</html>

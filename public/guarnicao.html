@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Guarnição — Despacho COBOM</title>
+  <meta name="theme-color" content="#1b1f24">
+  <link rel="manifest" href="/manifest.json">
+  <link rel="icon" href="/icone.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+  <link rel="stylesheet" href="/css/estilo.css">
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+</head>
+<body>
+  <div class="guarnicao">
+    <header class="topo">
+      <div class="marca">🚑 <span id="titulo-viatura">Guarnição</span></div>
+      <div class="espaco"></div>
+      <span class="estado-rede" id="estado-rede">online</span>
+      <button class="link" id="btn-sair">Sair</button>
+    </header>
+    <main>
+      <div id="fila-pendente" class="fila-pendente oculto"></div>
+      <div id="tela"><p class="suave">Carregando…</p></div>
+    </main>
+  </div>
+  <script type="module" src="/js/guarnicao.js"></script>
+</body>
+</html>

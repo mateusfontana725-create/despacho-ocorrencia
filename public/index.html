@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Despacho COBOM — Entrar</title>
+  <meta name="theme-color" content="#1b1f24">
+  <link rel="manifest" href="/manifest.json">
+  <link rel="icon" href="/icone.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/css/estilo.css">
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+</head>
+<body>
+  <main class="tela-login">
+    <form class="cartao-login" id="form-login">
+      <h1>🚑 Despacho COBOM</h1>
+      <p class="suave">Despacho de ambulâncias e viaturas.</p>
+      <label>E-mail<input type="email" name="email" autocomplete="username" required></label>
+      <label>Senha<input type="password" name="senha" autocomplete="current-password" required></label>
+      <button class="botao" type="submit">Entrar</button>
+      <p id="msg-login" class="suave" role="alert"></p>
+    </form>
+  </main>
+  <script type="module">
+    import { cliente, paginaDoPapel, registrarServiceWorker } from '/js/supa.js';
+    import { mensagemErro } from '/js/erros.js';
+    registrarServiceWorker();
+    const msg = document.getElementById('msg-login');
+    const volta = new URLSearchParams(location.search).get('volta');
+
+    async function irParaTela(sb, usuario) {
+      const { data, error } = await sb.from('usuarios_papeis').select('papel, ativo').eq('usuario_id', usuario.id).maybeSingle();
+      if (error) throw error;
+      if (!data || !data.ativo) {
+        msg.textContent = `Login sem papel definido. Peça ao gestor para liberar ${usuario.email}.`;
+        await sb.auth.signOut();
+        return;
+      }
+      location.href = volta && volta.startsWith('/') && !volta.startsWith('//') ? volta : paginaDoPapel(data.papel);
+    }
+
+    try {
+      const sb = await cliente();
+      const { data } = await sb.auth.getSession();
+      if (data.session) await irParaTela(sb, data.session.user);
+      document.getElementById('form-login').onsubmit = async (ev) => {
+        ev.preventDefault();
+        const f = ev.target;
+        const botao = f.querySelector('button');
+        botao.disabled = true; msg.textContent = 'Entrando…';
+        try {
+          const r = await sb.auth.signInWithPassword({ email: f.email.value.trim(), password: f.senha.value });
+          if (r.error) throw r.error;
+          await irParaTela(sb, r.data.user);
+        } catch (e) {
+          msg.textContent = mensagemErro(e);
+        } finally {
+          botao.disabled = false;
+        }
+      };
+    } catch (e) {
+      msg.textContent = 'Sistema não configurado: ' + e.message;
+    }
+  </script>
+</body>
+</html>

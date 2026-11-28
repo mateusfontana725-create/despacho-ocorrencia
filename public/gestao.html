@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Gestão — Despacho COBOM</title>
+  <meta name="theme-color" content="#1b1f24">
+  <link rel="icon" href="/icone.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/css/estilo.css">
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+</head>
+<body class="gestao">
+  <header class="topo">
+    <div class="marca">🚑 COBOM <span>Gestão</span></div>
+    <div class="espaco"></div>
+    <a href="/central">Central</a>
+    <a href="/guarnicao">Guarnição</a>
+    <span class="usuario" id="nome-usuario"></span>
+    <button class="link" id="btn-sair">Sair</button>
+  </header>
+  <main>
+    <nav class="abas" role="tablist">
+      <button data-aba="viaturas" class="ativa">Viaturas</button>
+      <button data-aba="bases">Bases</button>
+      <button data-aba="hospitais">Hospitais</button>
+      <button data-aba="naturezas">Naturezas</button>
+      <button data-aba="usuarios">Usuários</button>
+      <button data-aba="indicadores">Indicadores</button>
+      <button data-aba="ocorrencias">Ocorrências</button>
+      <button data-aba="auditoria">Auditoria</button>
+    </nav>
+    <section class="aba-conteudo" id="conteudo"></section>
+  </main>
+  <script type="module" src="/js/gestao.js"></script>
+</body>
+</html>
